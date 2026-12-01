@@ -1,25 +1,25 @@
 import 'package:flutter/material.dart';
+import 'screens/home_screen.dart';
 
 void main() {
-  runApp(const TestPipelineApp());
+  runApp(const CommandDeckApp());
 }
 
-class TestPipelineApp extends StatefulWidget {
-  const TestPipelineApp({super.key});
+class CommandDeckApp extends StatefulWidget {
+  const CommandDeckApp({super.key});
 
   @override
-  State<TestPipelineApp> createState() => _TestPipelineAppState();
+  State<CommandDeckApp> createState() => _CommandDeckAppState();
 }
 
-class _TestPipelineAppState extends State<TestPipelineApp> {
-  bool _darkMode = false;
-  int _counter = 0;
+class _CommandDeckAppState extends State<CommandDeckApp> {
+  bool _darkMode = true;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'Flutter Test APK',
+      title: 'Komut Paneli',
       themeMode: _darkMode ? ThemeMode.dark : ThemeMode.light,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
@@ -32,68 +32,9 @@ class _TestPipelineAppState extends State<TestPipelineApp> {
         ),
         useMaterial3: true,
       ),
-      home: Scaffold(
-        appBar: AppBar(
-          title: const Text('Flutter APK Test'),
-          centerTitle: true,
-          actions: [
-            IconButton(
-              tooltip: 'Tema Degistir',
-              icon: Icon(_darkMode ? Icons.light_mode : Icons.dark_mode),
-              onPressed: () => setState(() => _darkMode = !_darkMode),
-            ),
-          ],
-        ),
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24.0),
-            child: Card(
-              elevation: 2,
-              child: Padding(
-                padding: const EdgeInsets.all(24.0),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.check_circle_outline, size: 64, color: Colors.green),
-                    const SizedBox(height: 16),
-                    const Text(
-                      'Uctan Uca Derleme Basarili!',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Bu APK, Gemini -> GitHub Actions -> Google Drive hattiyla otomatik uretildi.',
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 24),
-                    Text(
-                      '$_counter',
-                      style: const TextStyle(fontSize: 48, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        FilledButton.tonalIcon(
-                          onPressed: () => setState(() => _counter = 0),
-                          icon: const Icon(Icons.refresh),
-                          label: const Text('Sifirla'),
-                        ),
-                        const SizedBox(width: 12),
-                        FilledButton.icon(
-                          onPressed: () => setState(() => _counter++),
-                          icon: const Icon(Icons.add),
-                          label: const Text('Artir'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
+      home: HomeScreen(
+        darkMode: _darkMode,
+        onToggleTheme: () => setState(() => _darkMode = !_darkMode),
       ),
     );
   }

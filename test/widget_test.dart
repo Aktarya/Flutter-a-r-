@@ -1,12 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_ar_test/main.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    await tester.pumpWidget(const TestPipelineApp());
-    expect(find.text('0'), findsOneWidget);
-    await tester.tap(find.text('Artir'));
-    await tester.pump();
-    expect(find.text('1'), findsOneWidget);
+  testWidgets('CommandDeckApp renders home screen', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const CommandDeckApp());
+    await tester.pumpAndSettle();
+    expect(find.text('Komut Paneli'), findsOneWidget);
+    expect(find.text('Yeni Komut'), findsOneWidget);
   });
 }

@@ -1,0 +1,83 @@
+name: Site Hiz ve Durum Kontrolu
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_input:
+        description: 'Kontrol edilecek URL listesi (virgul ile ayrilabilir, bos birakilirsa varsayilan siteler)'
+        required: false
+        default: ''
+      mode:
+        description: 'Calisma modu (once veya cyclic)'
+        required: false
+        default: 'once'
+      run_tag:
+        description: 'Eslesme etiketi'
+        required: false
+        default: ''
+
+jobs:
+  execute-command:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ortami hazirla
+        run: echo "Komut baslatiliyor (mod=${{ github.event.inputs.mode }})"
+
+      - name: Siteleri kontrol et
+        env:
+          USER_INPUT: ${{ github.event.inputs.user_input }}
+          RUN_MODE: ${{ github.event.inputs.mode }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, re, json, time, datetime, urllib.request, urllib.error
+
+          raw = os.environ.get("USER_INPUT", "").strip()
+          if raw:
+              targets = [t.strip() for t in re.split(r'[,;\s]+', raw) if t.strip()]
+          else:
+              targets = ["https://www.google.com", "https://github.com", "https://flutter.dev"]
+
+          details = {}
+          ok_count = 0
+          total_ms = 0
+
+          for t in targets[:8]:
+              url = t if t.startswith(("http://", "https://")) else f"https://{t}"
+              t0 = time.perf_counter()
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "CommandDeckMonitor/1.0"})
+                  with urllib.request.urlopen(req, timeout=10) as resp:
+                      ms = int((time.perf_counter() - t0) * 1000)
+                      code = resp.status
+                      ok_count += 1
+                      total_ms += ms
+                      details[url] = f"OK ({code}) • {ms} ms"
+              except urllib.error.HTTPError as e:
+                  ms = int((time.perf_counter() - t0) * 1000)
+                  details[url] = f"HTTP {e.code} • {ms} ms"
+              except Exception as e:
+                  ms = int((time.perf_counter() - t0) * 1000)
+                  details[url] = f"HATA ({type(e).__name__}) • {ms} ms"
+
+          avg_ms = int(total_ms / ok_count) if ok_count else 0
+          status = "ok" if ok_count == len(details) else ("warning" if ok_count > 0 else "error")
+          now_tr = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+
+          result = {
+              "status": status,
+              "title": "Site Hiz ve Durum Raporu",
+              "summary": f"{ok_count}/{len(details)} site erisilebilir • Ortalama yanit: {avg_ms} ms",
+              "details": details,
+              "timestamp": f"{now_tr} (TR)"
+          }
+          with open("result.json", "w", encoding="utf-8") as f:
+              json.dump(result, f, ensure_ascii=False, indent=2)
+          print(json.dumps(result, ensure_ascii=False, indent=2))
+          PYEOF
+
+      - name: Sonucu paketle ve yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-result
+          path: result.json
+          retention-days: 1
