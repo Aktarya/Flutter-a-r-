@@ -29,9 +29,11 @@ jobs:
           if [ ! -d "android" ]; then
             cp pubspec.yaml /tmp/pubspec.yaml.bak
             cp lib/main.dart /tmp/main.dart.bak
+            if [ -f "test/widget_test.dart" ]; then cp test/widget_test.dart /tmp/widget_test.dart.bak; fi
             flutter create --org com.aktarya --project-name flutter_ar_test --platforms android .
             cp /tmp/pubspec.yaml.bak pubspec.yaml
             cp /tmp/main.dart.bak lib/main.dart
+            if [ -f "/tmp/widget_test.dart.bak" ]; then cp /tmp/widget_test.dart.bak test/widget_test.dart; fi
           fi
 
       - name: Get dependencies
@@ -39,6 +41,9 @@ jobs:
 
       - name: Analyze code
         run: flutter analyze
+
+      - name: Run widget tests
+        run: flutter test
 
       - name: Build Release APK
         run: flutter build apk --release
