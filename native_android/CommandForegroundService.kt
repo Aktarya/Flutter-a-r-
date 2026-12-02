@@ -52,8 +52,15 @@ class CommandForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent == null || intent.action == null) {
+            if (TaskRuntimeStore.activeCount() == 0) {
+                releaseWakeLock()
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
         ensureChannels()
-        when (intent?.action) {
+        when (intent.action) {
             ACTION_START_TASK -> {
                 val cmdStr = intent.getStringExtra(EXTRA_COMMAND_JSON) ?: return START_NOT_STICKY
                 val profStr = intent.getStringExtra(EXTRA_PROFILE_JSON) ?: return START_NOT_STICKY
@@ -70,7 +77,7 @@ class CommandForegroundService : Service() {
                 stopAllTasks()
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -113,10 +120,15 @@ class CommandForegroundService : Service() {
         val count = TaskRuntimeStore.activeCount().coerceAtLeast(1)
         val title = if (count == 1) "Komut Paneli • 1 aktif gorev" else "Komut Paneli • $count aktif gorev"
         val notif = buildForegroundNotification(title, detail)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, notif)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+        } catch (_: Exception) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, notif)
         }
     }
 
