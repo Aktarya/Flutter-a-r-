@@ -10,65 +10,739 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.time.Instant
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.zip.ZipInputStream
 
 class CommandForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "komut_paneli_bg_channel"
+        const val RESULT_CHANNEL_ID = "komut_paneli_results"
         const val NOTIF_ID = 1001
-        const val ACTION_START = "ACTION_START"
-        const val ACTION_UPDATE = "ACTION_UPDATE"
-        const val ACTION_STOP = "ACTION_STOP"
-        const val EXTRA_TITLE = "EXTRA_TITLE"
-        const val EXTRA_TEXT = "EXTRA_TEXT"
+        const val ACTION_START_TASK = "ACTION_START_TASK"
+        const val ACTION_STOP_TASK = "ACTION_STOP_TASK"
+        const val ACTION_STOP_ALL = "ACTION_STOP_ALL"
+        const val EXTRA_COMMAND_JSON = "EXTRA_COMMAND_JSON"
+        const val EXTRA_PROFILE_JSON = "EXTRA_PROFILE_JSON"
+        const val EXTRA_INPUT_TEXT = "EXTRA_INPUT_TEXT"
+        const val EXTRA_COMMAND_ID = "EXTRA_COMMAND_ID"
     }
+
+    private val executor = Executors.newCachedThreadPool()
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannels()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: ACTION_START
-        if (action == ACTION_STOP) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Komut Paneli"
-        val text = intent?.getStringExtra(EXTRA_TEXT) ?: "Arka planda calisiyor..."
-
-        ensureChannel()
-        val notification = buildNotification(title, text)
-
-        if (action == ACTION_UPDATE) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIF_ID, notification)
-        } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIF_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                )
-            } else {
-                startForeground(NOTIF_ID, notification)
+        ensureChannels()
+        when (intent?.action) {
+            ACTION_START_TASK -> {
+                val cmdStr = intent.getStringExtra(EXTRA_COMMAND_JSON) ?: return START_NOT_STICKY
+                val profStr = intent.getStringExtra(EXTRA_PROFILE_JSON) ?: return START_NOT_STICKY
+                val inputText = intent.getStringExtra(EXTRA_INPUT_TEXT) ?: ""
+                val cmdJson = JSONObject(cmdStr)
+                val profJson = JSONObject(profStr)
+                startTaskWorker(cmdJson, profJson, inputText)
+            }
+            ACTION_STOP_TASK -> {
+                val cmdId = intent.getStringExtra(EXTRA_COMMAND_ID) ?: return START_NOT_STICKY
+                stopSingleTask(cmdId)
+            }
+            ACTION_STOP_ALL -> {
+                stopAllTasks()
             }
         }
         return START_STICKY
     }
 
-    private fun ensureChannel() {
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep running if any task is active! Only stop if completely idle.
+        if (TaskRuntimeStore.activeCount() == 0) {
+            releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "KomutPaneli::BgEngine")
+                wakeLock?.setReferenceCounted(false)
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(6 * 60 * 60 * 1000L) // up to 6 hours safety cap
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun startForegroundWithText(detail: String) {
+        val count = TaskRuntimeStore.activeCount().coerceAtLeast(1)
+        val title = if (count == 1) "Komut Paneli • 1 aktif gorev" else "Komut Paneli • $count aktif gorev"
+        val notif = buildForegroundNotification(title, detail)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun updateForegroundOrStop(detail: String) {
+        val count = TaskRuntimeStore.activeCount()
+        if (count > 0) {
+            val title = if (count == 1) "Komut Paneli • 1 aktif gorev" else "Komut Paneli • $count aktif gorev"
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, buildForegroundNotification(title, detail))
+        } else {
+            releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun startTaskWorker(cmd: JSONObject, prof: JSONObject, inputText: String) {
+        val cmdId = cmd.getString("id")
+        val existing = TaskRuntimeStore.states[cmdId]
+        if (existing != null && existing.isRunning) return
+
+        val title = cmd.optString("title", "Komut")
+        val mode = cmd.optString("mode", "oneShot")
+        val isCyclic = (mode == "cyclic" || mode == "cyclicInput")
+        val protocolMode = if (isCyclic) "cyclic" else "once"
+        val notifPolicy = cmd.optString("cyclicNotificationPolicy", "everyCycle")
+        val intervalSec = cmd.optInt("cycleIntervalSeconds", 15).coerceIn(5, 3600)
+        val workflowFile = cmd.optString("workflowFile", "")
+
+        val owner = prof.optString("owner", "").trim()
+        val repo = prof.optString("repo", "").trim()
+        val branch = prof.optString("branch", "main").trim().ifEmpty { "main" }
+        val token = prof.optString("token", "").trim()
+
+        val st = TaskLiveState(
+            isRunning = true,
+            cyclicActive = isCyclic,
+            stopRequested = false,
+            activeRunId = null,
+            progress = 0.05,
+            statusText = "GitHub deposuna emir gonderiliyor...",
+            cycleCount = 0,
+            commandTitle = title,
+            owner = owner,
+            repo = repo,
+            token = token
+        )
+        TaskRuntimeStore.states[cmdId] = st
+        TaskRuntimeStore.emitState(cmdId)
+
+        acquireWakeLock()
+        startForegroundWithText("$title baslatiliyor...")
+
+        executor.execute {
+            try {
+                if (isCyclic) {
+                    while (!st.stopRequested) {
+                        st.cycleCount++
+                        runSingleCycle(
+                            cmdId, title, workflowFile, protocolMode, isCyclic, notifPolicy,
+                            owner, repo, branch, token, inputText, st.cycleCount, st
+                        )
+                        if (st.stopRequested) break
+
+                        for (rem in intervalSec downTo 1) {
+                            if (st.stopRequested) break
+                            st.progress = 0.0
+                            st.statusText = "Tur #${st.cycleCount} bitti • Sonraki tur: ${rem}s"
+                            TaskRuntimeStore.emitState(cmdId)
+                            if (rem == intervalSec || rem % 10 == 0) {
+                                updateForegroundOrStop("$title • Tur #${st.cycleCount} (${rem}s)")
+                            }
+                            Thread.sleep(1000)
+                        }
+                    }
+                } else {
+                    runSingleCycle(
+                        cmdId, title, workflowFile, protocolMode, false, notifPolicy,
+                        owner, repo, branch, token, inputText, 1, st
+                    )
+                }
+            } catch (_: InterruptedException) {
+            } finally {
+                st.isRunning = false
+                st.cyclicActive = false
+                st.activeRunId = null
+                if (st.stopRequested) {
+                    st.statusText = "Durduruldu."
+                }
+                TaskRuntimeStore.emitState(cmdId)
+                updateForegroundOrStop("$title tamamlandi")
+            }
+        }
+    }
+
+    private fun stopSingleTask(cmdId: String) {
+        val st = TaskRuntimeStore.states[cmdId] ?: return
+        st.stopRequested = true
+        st.statusText = "Durduruluyor ve aktif is iptal ediliyor..."
+        TaskRuntimeStore.emitState(cmdId)
+
+        val runId = st.activeRunId
+        val owner = st.owner
+        val repo = st.repo
+        val token = st.token
+        if (runId != null && owner.isNotEmpty() && repo.isNotEmpty() && token.isNotEmpty()) {
+            executor.execute {
+                try {
+                    ghPost("https://api.github.com/repos/$owner/$repo/actions/runs/$runId/cancel", token, null)
+                } catch (_: Exception) {}
+            }
+        }
+        st.isRunning = false
+        st.cyclicActive = false
+        st.activeRunId = null
+        st.statusText = "Durduruldu."
+        TaskRuntimeStore.emitState(cmdId)
+        updateForegroundOrStop("${st.commandTitle} durduruldu")
+    }
+
+    private fun stopAllTasks() {
+        val ids = TaskRuntimeStore.states.keys.toList()
+        for (id in ids) {
+            stopSingleTask(id)
+        }
+        releaseWakeLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun runSingleCycle(
+        cmdId: String,
+        title: String,
+        workflowFile: String,
+        protocolMode: String,
+        isCyclic: Boolean,
+        notifPolicy: String,
+        owner: String,
+        repo: String,
+        branch: String,
+        token: String,
+        inputText: String,
+        cycleNum: Int,
+        st: TaskLiveState
+    ) {
+        val base = "https://api.github.com/repos/$owner/$repo"
+        try {
+            val startedMs = System.currentTimeMillis()
+            val runTag = "${cmdId}_$startedMs"
+
+            st.progress = 0.08
+            st.statusText = if (isCyclic) "Tur #$cycleNum: Emir iletiliyor..." else "Emir iletiliyor..."
+            TaskRuntimeStore.emitState(cmdId)
+            updateForegroundOrStop("$title (%8)")
+
+            val dispatchBody = JSONObject().apply {
+                put("ref", branch)
+                put("inputs", JSONObject().apply {
+                    put("user_input", inputText)
+                    put("mode", protocolMode)
+                    put("run_tag", runTag)
+                })
+            }
+            val dispCode = ghPost("$base/actions/workflows/$workflowFile/dispatches", token, dispatchBody.toString())
+            if (dispCode != 204 && dispCode != 200) {
+                throw Exception("Emir gonderilemedi (HTTP $dispCode)")
+            }
+
+            // Poll for newly created run
+            var runId: Long? = null
+            for (i in 0 until 15) {
+                if (st.stopRequested) return
+                Thread.sleep(2000)
+                runId = findRecentRunId(base, workflowFile, token, startedMs)
+                if (runId != null) break
+            }
+            if (st.stopRequested) return
+            if (runId == null) {
+                throw Exception("GitHub Actions calistirmasi baslatilamadi (zaman asimi).")
+            }
+            st.activeRunId = runId
+
+            // Poll progress
+            var conclusion: String? = null
+            for (i in 0 until 120) {
+                if (st.stopRequested) return
+                val (status, concl, prog, stepName) = getRunProgress(base, runId, token)
+                conclusion = concl
+                st.progress = prog
+                st.statusText = if (isCyclic) "Tur #$cycleNum • $stepName" else stepName
+                TaskRuntimeStore.emitState(cmdId)
+                val pct = (prog * 100).toInt()
+                updateForegroundOrStop("$title (%$pct)")
+                if (status == "completed") break
+                Thread.sleep(3000)
+            }
+            if (st.stopRequested) return
+
+            st.progress = 0.96
+            st.statusText = "Cikti ve dosyalar indiriliyor..."
+            TaskRuntimeStore.emitState(cmdId)
+
+            val entryObj = fetchResultArtifact(base, runId, token, cycleNum, conclusion)
+            saveOutputEntryToPrefs(cmdId, entryObj)
+            TaskRuntimeStore.emitOutputSaved(cmdId)
+
+            st.progress = 1.0
+            st.statusText = "Tamamlandi (${entryObj.optString("timestamp")})"
+            TaskRuntimeStore.emitState(cmdId)
+
+            val notifyFlag = entryObj.optBoolean("notifyFlag", false)
+            val shouldNotify = if (!isCyclic) {
+                true
+            } else {
+                if (notifPolicy == "everyCycle") true else notifyFlag
+            }
+
+            if (shouldNotify) {
+                val customMsg = entryObj.optString("notifyMessage", "")
+                val summary = entryObj.optString("summary", "")
+                val entryTitle = entryObj.optString("title", "Sonuc")
+                val body = when {
+                    customMsg.isNotEmpty() -> customMsg
+                    summary.isNotEmpty() -> summary
+                    else -> entryTitle
+                }
+                val nTitle = if (isCyclic) "$title (Tur #$cycleNum)" else "$title • Tamamlandi"
+                showResultNotification(cmdId, nTitle, body)
+            }
+        } catch (e: Exception) {
+            if (st.stopRequested) return
+            val errObj = JSONObject().apply {
+                put("id", "err_${System.currentTimeMillis()}")
+                put("timestamp", nowShort())
+                put("status", "error")
+                put("title", "Calistirma Hatasi")
+                put("summary", e.message ?: "Bilinmeyen hata")
+                put("detailsText", "")
+                put("cycleNumber", cycleNum)
+                put("notifyFlag", true)
+                put("notifyMessage", "")
+                put("attachments", JSONArray())
+                put("downloadLinks", JSONArray())
+            }
+            saveOutputEntryToPrefs(cmdId, errObj)
+            TaskRuntimeStore.emitOutputSaved(cmdId)
+            st.statusText = "Hata olustu"
+            TaskRuntimeStore.emitState(cmdId)
+            showResultNotification(cmdId, "$title • Hata", e.message ?: "Calistirma hatasi")
+        } finally {
+            st.activeRunId = null
+        }
+    }
+
+    private fun findRecentRunId(base: String, workflowFile: String, token: String, startedMs: Long): Long? {
+        val (code, body) = ghGet("$base/actions/workflows/$workflowFile/runs?event=workflow_dispatch&per_page=5", token)
+        if (code != 200) return null
+        val runs = JSONObject(body).optJSONArray("workflow_runs") ?: return null
+        for (i in 0 until runs.length()) {
+            val r = runs.getJSONObject(i)
+            val createdStr = r.optString("created_at", "")
+            val createdMs = parseIsoMs(createdStr)
+            if (createdMs != null && createdMs >= startedMs - 15000L) {
+                return r.getLong("id")
+            }
+        }
+        return null
+    }
+
+    private data class ProgressTuple(val status: String, val conclusion: String?, val progress: Double, val step: String)
+
+    private fun getRunProgress(base: String, runId: Long, token: String): ProgressTuple {
+        val (code, body) = ghGet("$base/actions/runs/$runId", token)
+        if (code != 200) throw Exception("Durum sorgulanamadi ($code)")
+        val run = JSONObject(body)
+        val status = run.optString("status", "queued")
+        val conclusion = if (run.isNull("conclusion")) null else run.optString("conclusion")
+
+        if (status == "completed") {
+            val label = when (conclusion) {
+                "success" -> "Tamamlandi"
+                "cancelled" -> "Iptal edildi"
+                else -> "Hata ile bitti ($conclusion)"
+            }
+            return ProgressTuple(status, conclusion, 1.0, label)
+        }
+
+        var prog = if (status == "queued") 0.08 else 0.18
+        var stepName = if (status == "queued") "Sunucu sirasinda bekleniyor..." else "Baslatiliyor..."
+
+        val (jCode, jBody) = ghGet("$base/actions/runs/$runId/jobs", token)
+        if (jCode == 200) {
+            val jobs = JSONObject(jBody).optJSONArray("jobs")
+            if (jobs != null && jobs.length() > 0) {
+                val steps = jobs.getJSONObject(0).optJSONArray("steps")
+                if (steps != null && steps.length() > 0) {
+                    var done = 0
+                    var active: String? = null
+                    for (i in 0 until steps.length()) {
+                        val s = steps.getJSONObject(i)
+                        val st = s.optString("status", "")
+                        if (st == "completed") done++
+                        else if (st == "in_progress" && active == null) active = s.optString("name", "")
+                    }
+                    prog = ((done + if (active != null) 0.5 else 0.0) / steps.length().toDouble()).coerceIn(0.1, 0.95)
+                    stepName = active ?: "Adim $done / ${steps.length()}"
+                }
+            }
+        }
+        return ProgressTuple(status, conclusion, prog, stepName)
+    }
+
+    private fun fetchResultArtifact(
+        base: String,
+        runId: Long,
+        token: String,
+        cycleNum: Int,
+        conclusion: String?
+    ): JSONObject {
+        val entryId = "${runId}_${System.currentTimeMillis()}"
+        val now = nowShort()
+
+        if (conclusion != "success") {
+            return JSONObject().apply {
+                put("id", entryId)
+                put("timestamp", now)
+                put("status", if (conclusion == "cancelled") "warning" else "error")
+                put("title", if (conclusion == "cancelled") "Islem Durduruldu" else "Calistirma Hatasi")
+                put("summary", "GitHub Actions sonucu: ${conclusion ?: "bilinmiyor"}")
+                put("detailsText", "")
+                put("cycleNumber", cycleNum)
+                put("notifyFlag", conclusion != "cancelled")
+                put("notifyMessage", "")
+                put("attachments", JSONArray())
+                put("downloadLinks", JSONArray())
+            }
+        }
+
+        val (aCode, aBody) = ghGet("$base/actions/runs/$runId/artifacts", token)
+        if (aCode != 200) {
+            return basicEntry(entryId, now, "warning", "Tamamlandi", "Cikti paketi okunamadi ($aCode).", cycleNum)
+        }
+        val arts = JSONObject(aBody).optJSONArray("artifacts")
+        if (arts == null || arts.length() == 0) {
+            return basicEntry(entryId, now, "ok", "Islem Tamamlandi", "Komut basariyla calisti.", cycleNum)
+        }
+
+        var target: JSONObject? = null
+        for (i in 0 until arts.length()) {
+            val a = arts.getJSONObject(i)
+            if (a.optString("name") == "command-result") {
+                target = a
+                break
+            }
+        }
+        if (target == null) target = arts.getJSONObject(0)
+
+        val dlUrl = target.getString("archive_download_url")
+        val zipBytes = downloadWithStripAuthRedirect(dlUrl, token)
+
+        var parsedJson: JSONObject? = null
+        val attachmentsArr = JSONArray()
+        // Flutter path_provider getApplicationDocumentsDirectory() points to <dataDir>/app_flutter
+        val flutterDocsDir = File(applicationContext.filesDir.parentFile, "app_flutter")
+        val saveDir = File(flutterDocsDir, "cmd_files/$entryId")
+
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var ze = zis.nextEntry
+            while (ze != null) {
+                if (!ze.isDirectory) {
+                    val baseName = ze.name.substringAfterLast('/')
+                    if (baseName.isNotEmpty()) {
+                        val bos = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var len = zis.read(buf)
+                        while (len > 0) {
+                            bos.write(buf, 0, len)
+                            len = zis.read(buf)
+                        }
+                        val bytes = bos.toByteArray()
+                        if (baseName == "result.json" && parsedJson == null) {
+                            try {
+                                parsedJson = JSONObject(String(bytes, Charsets.UTF_8))
+                            } catch (_: Exception) {}
+                        } else {
+                            if (!saveDir.exists()) saveDir.mkdirs()
+                            val outFile = File(saveDir, baseName)
+                            FileOutputStream(outFile).use { it.write(bytes) }
+                            attachmentsArr.put(JSONObject().apply {
+                                put("fileName", baseName)
+                                put("localPath", outFile.absolutePath)
+                                put("sizeBytes", bytes.size)
+                            })
+                        }
+                    }
+                }
+                zis.closeEntry()
+                ze = zis.nextEntry
+            }
+        }
+
+        if (parsedJson != null) {
+            val pj = parsedJson!!
+            var detailsText = ""
+            val detObj = pj.opt("details")
+            if (detObj is JSONObject) {
+                val sb = StringBuilder()
+                val keys = detObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (sb.isNotEmpty()) sb.append("\n")
+                    sb.append("$k: ${detObj.opt(k)}")
+                }
+                detailsText = sb.toString()
+            } else if (detObj is JSONArray) {
+                val sb = StringBuilder()
+                for (i in 0 until detObj.length()) {
+                    if (sb.isNotEmpty()) sb.append("\n")
+                    sb.append("• ${detObj.opt(i)}")
+                }
+                detailsText = sb.toString()
+            } else if (detObj != null && detObj != JSONObject.NULL) {
+                detailsText = detObj.toString()
+            }
+
+            val linksArr = JSONArray()
+            val rawLinks = pj.optJSONArray("download_urls")
+            if (rawLinks != null) {
+                for (i in 0 until rawLinks.length()) {
+                    val item = rawLinks.optJSONObject(i) ?: continue
+                    val u = item.optString("url", "")
+                    if (u.isNotEmpty()) {
+                        linksArr.put(JSONObject().apply {
+                            put("label", item.optString("label", "Dosyayi Indir"))
+                            put("url", u)
+                        })
+                    }
+                }
+            } else {
+                val singleUrl = pj.optString("download_url", "")
+                if (singleUrl.isNotEmpty()) {
+                    linksArr.put(JSONObject().apply {
+                        put("label", "Dosyayi Indir")
+                        put("url", singleUrl)
+                    })
+                }
+            }
+
+            return JSONObject().apply {
+                put("id", entryId)
+                put("timestamp", pj.optString("timestamp", now).ifEmpty { now })
+                put("status", pj.optString("status", "ok"))
+                put("title", pj.optString("title", "Sonuc"))
+                put("summary", pj.optString("summary", ""))
+                put("detailsText", detailsText)
+                put("cycleNumber", cycleNum)
+                put("notifyFlag", pj.optBoolean("notify", false))
+                put("notifyMessage", pj.optString("notify_message", ""))
+                put("attachments", attachmentsArr)
+                put("downloadLinks", linksArr)
+            }
+        }
+
+        return JSONObject().apply {
+            put("id", entryId)
+            put("timestamp", now)
+            put("status", "ok")
+            put("title", "Dosya Ciktisi Alindi")
+            put("summary", "${attachmentsArr.length()} dosya indirildi.")
+            put("detailsText", "")
+            put("cycleNumber", cycleNum)
+            put("notifyFlag", false)
+            put("notifyMessage", "")
+            put("attachments", attachmentsArr)
+            put("downloadLinks", JSONArray())
+        }
+    }
+
+    private fun basicEntry(id: String, ts: String, status: String, title: String, summary: String, cycle: Int): JSONObject {
+        return JSONObject().apply {
+            put("id", id)
+            put("timestamp", ts)
+            put("status", status)
+            put("title", title)
+            put("summary", summary)
+            put("detailsText", "")
+            put("cycleNumber", cycle)
+            put("notifyFlag", false)
+            put("notifyMessage", "")
+            put("attachments", JSONArray())
+            put("downloadLinks", JSONArray())
+        }
+    }
+
+    @Synchronized
+    private fun saveOutputEntryToPrefs(commandId: String, newEntry: JSONObject) {
+        val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        val key = "flutter.cd_outputs_v2_$commandId"
+        val existingRaw = prefs.getString(key, null)
+        val newArr = JSONArray()
+        newArr.put(newEntry)
+        if (!existingRaw.isNullOrEmpty()) {
+            try {
+                val oldArr = JSONArray(existingRaw)
+                val maxKeep = oldArr.length().coerceAtMost(29)
+                for (i in 0 until maxKeep) {
+                    newArr.put(oldArr.get(i))
+                }
+            } catch (_: Exception) {}
+        }
+        prefs.edit().putString(key, newArr.toString()).apply()
+    }
+
+    private fun ghGet(urlStr: String, token: String): Pair<Int, String> {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15000
+            readTimeout = 20000
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            Pair(code, body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun ghPost(urlStr: String, token: String, jsonBody: String?): Int {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 20000
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            if (jsonBody != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+        }
+        return try {
+            if (jsonBody != null) {
+                conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+            }
+            conn.responseCode
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun downloadWithStripAuthRedirect(urlStr: String, token: String): ByteArray {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            connectTimeout = 20000
+            readTimeout = 30000
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Accept", "application/vnd.github+json")
+        }
+        try {
+            val code = conn.responseCode
+            if (code == 301 || code == 302 || code == 307) {
+                val loc = conn.getHeaderField("Location") ?: throw Exception("Yonlendirme adresi bos")
+                val conn2 = (URL(loc).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 20000
+                    readTimeout = 60000
+                }
+                return try {
+                    if (conn2.responseCode != 200) throw Exception("Artifact indirilemedi (${conn2.responseCode})")
+                    BufferedInputStream(conn2.inputStream).use { it.readBytes() }
+                } finally {
+                    conn2.disconnect()
+                }
+            }
+            if (code == 200) {
+                return BufferedInputStream(conn.inputStream).use { it.readBytes() }
+            }
+            throw Exception("Artifact indirme hatasi ($code)")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun parseIsoMs(iso: String): Long? {
+        if (iso.isEmpty()) return null
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Instant.parse(iso).toEpochMilli()
+            } else {
+                SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).parse(iso)?.time
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun nowShort(): String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+
+    private fun ensureChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val ch = NotificationChannel(
+            val bgCh = NotificationChannel(
                 CHANNEL_ID,
                 "Arka Plan Komut Servisi",
                 NotificationManager.IMPORTANCE_LOW
             )
-            ch.description = "Aktif ve dongusel komutlarin kesintisiz calismasi icin durum bildirimi."
-            nm.createNotificationChannel(ch)
+            bgCh.description = "Aktif ve dongusel komutlarin kesintisiz calismasi icin durum bildirimi."
+            nm.createNotificationChannel(bgCh)
+
+            val resCh = NotificationChannel(
+                RESULT_CHANNEL_ID,
+                "Komut Sonuclari ve Uyarilar",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            resCh.description = "Komut tamamlandiginda veya onemli bulgu olustugunda gonderilen bildirimler."
+            nm.createNotificationChannel(resCh)
         }
     }
 
-    private fun buildNotification(title: String, text: String): Notification {
+    private fun buildForegroundNotification(title: String, text: String): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -77,7 +751,12 @@ class CommandForegroundService : Service() {
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        val pending = PendingIntent.getActivity(this, 0, openIntent, piFlags)
+        val openPending = PendingIntent.getActivity(this, 0, openIntent, piFlags)
+
+        val stopIntent = Intent(this, CommandForegroundService::class.java).apply {
+            action = ACTION_STOP_ALL
+        }
+        val stopPending = PendingIntent.getService(this, 1, stopIntent, piFlags)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -86,12 +765,52 @@ class CommandForegroundService : Service() {
             Notification.Builder(this)
         }
 
+        val stopAction = Notification.Action.Builder(
+            android.R.drawable.ic_menu_close_clear_cancel,
+            "Tumunu Durdur",
+            stopPending
+        ).build()
+
         return builder
             .setContentTitle(title)
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_popup_sync)
             .setOngoing(true)
+            .setContentIntent(openPending)
+            .addAction(stopAction)
+            .build()
+    }
+
+    private fun showResultNotification(commandId: String, title: String, body: String) {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_COMMAND_ID, commandId)
+        }
+        val reqCode = (System.currentTimeMillis() % 100000).toInt()
+        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pending = PendingIntent.getActivity(this, reqCode, openIntent, piFlags)
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, RESULT_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        val notif = builder
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setSmallIcon(android.R.drawable.stat_notify_more)
+            .setAutoCancel(true)
             .setContentIntent(pending)
             .build()
+
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(reqCode + 2000, notif)
     }
 }

@@ -30,7 +30,9 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Generate Android scaffolding and inject native service
+      - name: Generate Android scaffolding, inject native service and signing
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
           if [ ! -d "android" ]; then
             cp pubspec.yaml /tmp/pubspec.yaml.bak
@@ -45,8 +47,78 @@ jobs:
 
           KOTLIN_DIR="android/app/src/main/kotlin/com/aktarya/flutter_ar_test"
           mkdir -p "$KOTLIN_DIR"
+          cp native_android/TaskRuntimeStore.kt "$KOTLIN_DIR/TaskRuntimeStore.kt"
           cp native_android/MainActivity.kt "$KOTLIN_DIR/MainActivity.kt"
           cp native_android/CommandForegroundService.kt "$KOTLIN_DIR/CommandForegroundService.kt"
+
+          # Optional permanent keystore signing if ANDROID_KEYSTORE_B64 secret is set
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > android/app/release.jks
+            cat << 'KEYEOF' > android/key.properties
+storePassword=KomutPaneli2026!
+keyPassword=KomutPaneli2026!
+keyAlias=komut_paneli
+storeFile=release.jks
+KEYEOF
+            python3 - << 'SIGNPY'
+            import os
+            kts_path = "android/app/build.gradle.kts"
+            groovy_path = "android/app/build.gradle"
+            if os.path.exists(kts_path):
+                with open(kts_path, "r", encoding="utf-8") as f:
+                    txt = f.read()
+                header = '''import java.util.Properties
+import java.io.FileInputStream
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+}
+'''
+                if "keystoreProperties" not in txt:
+                    txt = header + "\n" + txt
+                signing_block = '''    signingConfigs {
+        create("release") {
+            keyAlias = keystoreProperties.getProperty("keyAlias")
+            keyPassword = keystoreProperties.getProperty("keyPassword")
+            storeFile = file(keystoreProperties.getProperty("storeFile"))
+            storePassword = keystoreProperties.getProperty("storePassword")
+        }
+    }
+    buildTypes {'''
+                txt = txt.replace("    buildTypes {", signing_block, 1)
+                txt = txt.replace('signingConfig = signingConfigs.getByName("debug")', 'signingConfig = signingConfigs.getByName("release")')
+                with open(kts_path, "w", encoding="utf-8") as f:
+                    f.write(txt)
+                print("Patched build.gradle.kts for permanent release signing.")
+            elif os.path.exists(groovy_path):
+                with open(groovy_path, "r", encoding="utf-8") as f:
+                    txt = f.read()
+                header = '''def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file('key.properties')
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+'''
+                if "keystoreProperties" not in txt:
+                    txt = header + "\n" + txt
+                signing_block = '''    signingConfigs {
+        release {
+            keyAlias keystoreProperties['keyAlias']
+            keyPassword keystoreProperties['keyPassword']
+            storeFile file(keystoreProperties['storeFile'])
+            storePassword keystoreProperties['storePassword']
+        }
+    }
+    buildTypes {'''
+                txt = txt.replace("    buildTypes {", signing_block, 1)
+                txt = txt.replace("signingConfig = signingConfigs.debug", "signingConfig = signingConfigs.release")
+                txt = txt.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
+                with open(groovy_path, "w", encoding="utf-8") as f:
+                    f.write(txt)
+                print("Patched build.gradle for permanent release signing.")
+            SIGNPY
+          fi
 
           python3 - << 'PYEOF'
           p = "android/app/src/main/AndroidManifest.xml"
@@ -58,6 +130,7 @@ jobs:
               '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',
               '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>',
               '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>',
+              '<uses-permission android:name="android.permission.WAKE_LOCK"/>',
           ]
           inject_perms = "\n    ".join([pm for pm in perms if pm not in txt])
           if inject_perms:

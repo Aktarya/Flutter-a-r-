@@ -3,15 +3,43 @@ import 'package:flutter/services.dart';
 class NativeBridgeService {
   static const MethodChannel _channel = MethodChannel('com.aktarya.komutpaneli/native');
 
-  void setNotificationTapHandler(void Function(String commandId) onTap) {
+  void Function(String commandId)? _onNotificationTap;
+  void Function(String commandId, Map<dynamic, dynamic> state)? _onStateChanged;
+  void Function(String commandId)? _onOutputSaved;
+
+  NativeBridgeService() {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'onNotificationTap') {
         final id = call.arguments as String?;
         if (id != null && id.isNotEmpty) {
-          onTap(id);
+          _onNotificationTap?.call(id);
+        }
+      } else if (call.method == 'onTaskStateChanged') {
+        final args = call.arguments as Map<dynamic, dynamic>?;
+        final id = args?['commandId'] as String?;
+        final st = args?['state'] as Map<dynamic, dynamic>?;
+        if (id != null && st != null) {
+          _onStateChanged?.call(id, st);
+        }
+      } else if (call.method == 'onTaskOutputSaved') {
+        final id = call.arguments as String?;
+        if (id != null && id.isNotEmpty) {
+          _onOutputSaved?.call(id);
         }
       }
     });
+  }
+
+  void setNotificationTapHandler(void Function(String commandId) onTap) {
+    _onNotificationTap = onTap;
+  }
+
+  void setTaskEventHandlers({
+    required void Function(String commandId, Map<dynamic, dynamic> state) onStateChanged,
+    required void Function(String commandId) onOutputSaved,
+  }) {
+    _onStateChanged = onStateChanged;
+    _onOutputSaved = onOutputSaved;
   }
 
   Future<String?> getInitialCommandId() async {
@@ -28,42 +56,38 @@ class NativeBridgeService {
     } catch (_) {}
   }
 
-  Future<void> startForegroundService(String title, String text) async {
-    try {
-      await _channel.invokeMethod('startForegroundService', {
-        'title': title,
-        'text': text,
-      });
-    } catch (_) {}
-  }
-
-  Future<void> updateForegroundService(String title, String text) async {
-    try {
-      await _channel.invokeMethod('updateForegroundService', {
-        'title': title,
-        'text': text,
-      });
-    } catch (_) {}
-  }
-
-  Future<void> stopForegroundService() async {
-    try {
-      await _channel.invokeMethod('stopForegroundService');
-    } catch (_) {}
-  }
-
-  Future<void> showResultNotification({
-    required String commandId,
-    required String title,
-    required String body,
+  Future<void> startNativeTask({
+    required String commandJson,
+    required String profileJson,
+    required String inputText,
   }) async {
+    await _channel.invokeMethod('startNativeTask', {
+      'commandJson': commandJson,
+      'profileJson': profileJson,
+      'inputText': inputText,
+    });
+  }
+
+  Future<void> stopNativeTask(String commandId) async {
     try {
-      await _channel.invokeMethod('showResultNotification', {
-        'commandId': commandId,
-        'title': title,
-        'body': body,
-      });
+      await _channel.invokeMethod('stopNativeTask', {'commandId': commandId});
     } catch (_) {}
+  }
+
+  Future<Map<String, Map<dynamic, dynamic>>> getActiveStates() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>('getActiveStates');
+      if (raw == null) return {};
+      final res = <String, Map<dynamic, dynamic>>{};
+      raw.forEach((k, v) {
+        if (k is String && v is Map<dynamic, dynamic>) {
+          res[k] = v;
+        }
+      });
+      return res;
+    } catch (_) {
+      return {};
+    }
   }
 
   Future<String> saveToDownloads({

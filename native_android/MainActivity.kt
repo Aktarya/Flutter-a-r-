@@ -1,12 +1,7 @@
 package com.aktarya.flutter_ar_test
 
 import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.ContentValues
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -24,7 +19,6 @@ import java.io.FileOutputStream
 class MainActivity : FlutterActivity() {
     companion object {
         const val CHANNEL = "com.aktarya.komutpaneli/native"
-        const val RESULT_CHANNEL_ID = "komut_paneli_results"
         const val EXTRA_COMMAND_ID = "extra_command_id"
         private const val REQ_NOTIF_PERM = 2001
     }
@@ -46,6 +40,12 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onDestroy() {
+        TaskRuntimeStore.stateListener = null
+        TaskRuntimeStore.outputListener = null
+        super.onDestroy()
+    }
+
     private fun extractCommandIdFromIntent(intent: Intent?): String? {
         val cmdId = intent?.getStringExtra(EXTRA_COMMAND_ID)
         if (!cmdId.isNullOrEmpty()) {
@@ -58,9 +58,24 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        ensureResultChannel()
 
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+
+        TaskRuntimeStore.stateListener = { cmdId, stateMap ->
+            try {
+                methodChannel?.invokeMethod(
+                    "onTaskStateChanged",
+                    mapOf("commandId" to cmdId, "state" to stateMap)
+                )
+            } catch (_: Exception) {}
+        }
+
+        TaskRuntimeStore.outputListener = { cmdId ->
+            try {
+                methodChannel?.invokeMethod("onTaskOutputSaved", cmdId)
+            } catch (_: Exception) {}
+        }
+
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getInitialCommandId" -> {
@@ -76,13 +91,15 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
-                "startForegroundService" -> {
-                    val title = call.argument<String>("title") ?: "Komut Paneli"
-                    val text = call.argument<String>("text") ?: "Calisiyor..."
+                "startNativeTask" -> {
+                    val cmdJson = call.argument<String>("commandJson") ?: ""
+                    val profJson = call.argument<String>("profileJson") ?: ""
+                    val inputText = call.argument<String>("inputText") ?: ""
                     val svcIntent = Intent(this, CommandForegroundService::class.java).apply {
-                        action = CommandForegroundService.ACTION_START
-                        putExtra(CommandForegroundService.EXTRA_TITLE, title)
-                        putExtra(CommandForegroundService.EXTRA_TEXT, text)
+                        action = CommandForegroundService.ACTION_START_TASK
+                        putExtra(CommandForegroundService.EXTRA_COMMAND_JSON, cmdJson)
+                        putExtra(CommandForegroundService.EXTRA_PROFILE_JSON, profJson)
+                        putExtra(CommandForegroundService.EXTRA_INPUT_TEXT, inputText)
                     }
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -92,39 +109,22 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     } catch (e: Exception) {
-                        result.success(false)
+                        result.error("SVC_ERR", e.message, null)
                     }
                 }
-                "updateForegroundService" -> {
-                    val title = call.argument<String>("title") ?: "Komut Paneli"
-                    val text = call.argument<String>("text") ?: "Calisiyor..."
+                "stopNativeTask" -> {
+                    val cmdId = call.argument<String>("commandId") ?: ""
                     val svcIntent = Intent(this, CommandForegroundService::class.java).apply {
-                        action = CommandForegroundService.ACTION_UPDATE
-                        putExtra(CommandForegroundService.EXTRA_TITLE, title)
-                        putExtra(CommandForegroundService.EXTRA_TEXT, text)
-                    }
-                    try {
-                        startService(svcIntent)
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.success(false)
-                    }
-                }
-                "stopForegroundService" -> {
-                    val svcIntent = Intent(this, CommandForegroundService::class.java).apply {
-                        action = CommandForegroundService.ACTION_STOP
+                        action = CommandForegroundService.ACTION_STOP_TASK
+                        putExtra(CommandForegroundService.EXTRA_COMMAND_ID, cmdId)
                     }
                     try {
                         startService(svcIntent)
                     } catch (_: Exception) {}
                     result.success(true)
                 }
-                "showResultNotification" -> {
-                    val commandId = call.argument<String>("commandId") ?: ""
-                    val title = call.argument<String>("title") ?: "Komut Sonucu"
-                    val body = call.argument<String>("body") ?: ""
-                    showResultNotification(commandId, title, body)
-                    result.success(true)
+                "getActiveStates" -> {
+                    result.success(TaskRuntimeStore.allStatesMap())
                 }
                 "saveToDownloads" -> {
                     val sourcePath = call.argument<String>("sourcePath") ?: ""
@@ -152,52 +152,6 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
-    }
-
-    private fun ensureResultChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val ch = NotificationChannel(
-                RESULT_CHANNEL_ID,
-                "Komut Sonuclari ve Uyarilar",
-                NotificationManager.IMPORTANCE_HIGH
-            )
-            ch.description = "Komut tamamlandiginda veya onemli bulgu olustugunda gonderilen bildirimler."
-            nm.createNotificationChannel(ch)
-        }
-    }
-
-    private fun showResultNotification(commandId: String, title: String, body: String) {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_COMMAND_ID, commandId)
-        }
-        val reqCode = (System.currentTimeMillis() % 100000).toInt()
-        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
-        val pending = PendingIntent.getActivity(this, reqCode, openIntent, piFlags)
-
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, RESULT_CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
-
-        val notif = builder
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(Notification.BigTextStyle().bigText(body))
-            .setSmallIcon(android.R.drawable.stat_notify_more)
-            .setAutoCancel(true)
-            .setContentIntent(pending)
-            .build()
-
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(reqCode + 2000, notif)
     }
 
     private fun guessMime(fileName: String): String {
