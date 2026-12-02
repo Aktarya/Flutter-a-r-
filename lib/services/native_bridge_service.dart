@@ -3,35 +3,41 @@ import 'package:flutter/services.dart';
 class NativeBridgeService {
   static const MethodChannel _channel = MethodChannel('com.aktarya.komutpaneli/native');
 
+  bool _handlerRegistered = false;
   void Function(String commandId)? _onNotificationTap;
   void Function(String commandId, Map<dynamic, dynamic> state)? _onStateChanged;
   void Function(String commandId)? _onOutputSaved;
 
-  NativeBridgeService() {
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onNotificationTap') {
-        final id = call.arguments as String?;
-        if (id != null && id.isNotEmpty) {
-          _onNotificationTap?.call(id);
+  void _ensureHandler() {
+    if (_handlerRegistered) return;
+    _handlerRegistered = true;
+    try {
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'onNotificationTap') {
+          final id = call.arguments as String?;
+          if (id != null && id.isNotEmpty) {
+            _onNotificationTap?.call(id);
+          }
+        } else if (call.method == 'onTaskStateChanged') {
+          final args = call.arguments as Map<dynamic, dynamic>?;
+          final id = args?['commandId'] as String?;
+          final st = args?['state'] as Map<dynamic, dynamic>?;
+          if (id != null && st != null) {
+            _onStateChanged?.call(id, st);
+          }
+        } else if (call.method == 'onTaskOutputSaved') {
+          final id = call.arguments as String?;
+          if (id != null && id.isNotEmpty) {
+            _onOutputSaved?.call(id);
+          }
         }
-      } else if (call.method == 'onTaskStateChanged') {
-        final args = call.arguments as Map<dynamic, dynamic>?;
-        final id = args?['commandId'] as String?;
-        final st = args?['state'] as Map<dynamic, dynamic>?;
-        if (id != null && st != null) {
-          _onStateChanged?.call(id, st);
-        }
-      } else if (call.method == 'onTaskOutputSaved') {
-        final id = call.arguments as String?;
-        if (id != null && id.isNotEmpty) {
-          _onOutputSaved?.call(id);
-        }
-      }
-    });
+      });
+    } catch (_) {}
   }
 
   void setNotificationTapHandler(void Function(String commandId) onTap) {
     _onNotificationTap = onTap;
+    _ensureHandler();
   }
 
   void setTaskEventHandlers({
@@ -40,6 +46,7 @@ class NativeBridgeService {
   }) {
     _onStateChanged = onStateChanged;
     _onOutputSaved = onOutputSaved;
+    _ensureHandler();
   }
 
   Future<String?> getInitialCommandId() async {
