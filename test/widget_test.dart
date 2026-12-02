@@ -6,7 +6,7 @@ void main() {
   testWidgets('CommandDeckApp renders home screen', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const CommandDeckApp());
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Komut Paneli'), findsOneWidget);
     expect(find.text('Yeni Komut'), findsOneWidget);
   });
