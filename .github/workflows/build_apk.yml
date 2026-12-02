@@ -51,76 +51,80 @@ jobs:
           cp native_android/MainActivity.kt "$KOTLIN_DIR/MainActivity.kt"
           cp native_android/CommandForegroundService.kt "$KOTLIN_DIR/CommandForegroundService.kt"
 
-          # Optional permanent keystore signing if ANDROID_KEYSTORE_B64 secret is set
-          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
-            echo "$ANDROID_KEYSTORE_B64" | base64 -d > android/app/release.jks
-            cat << 'KEYEOF' > android/key.properties
-storePassword=KomutPaneli2026!
-keyPassword=KomutPaneli2026!
-keyAlias=komut_paneli
-storeFile=release.jks
-KEYEOF
-            python3 - << 'SIGNPY'
-            import os
-            kts_path = "android/app/build.gradle.kts"
-            groovy_path = "android/app/build.gradle"
-            if os.path.exists(kts_path):
-                with open(kts_path, "r", encoding="utf-8") as f:
-                    txt = f.read()
-                header = '''import java.util.Properties
-import java.io.FileInputStream
-val keystoreProperties = Properties()
-val keystorePropertiesFile = rootProject.file("key.properties")
-if (keystorePropertiesFile.exists()) {
-    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
-}
-'''
-                if "keystoreProperties" not in txt:
-                    txt = header + "\n" + txt
-                signing_block = '''    signingConfigs {
-        create("release") {
-            keyAlias = keystoreProperties.getProperty("keyAlias")
-            keyPassword = keystoreProperties.getProperty("keyPassword")
-            storeFile = file(keystoreProperties.getProperty("storeFile"))
-            storePassword = keystoreProperties.getProperty("storePassword")
-        }
-    }
-    buildTypes {'''
-                txt = txt.replace("    buildTypes {", signing_block, 1)
-                txt = txt.replace('signingConfig = signingConfigs.getByName("debug")', 'signingConfig = signingConfigs.getByName("release")')
-                with open(kts_path, "w", encoding="utf-8") as f:
-                    f.write(txt)
-                print("Patched build.gradle.kts for permanent release signing.")
-            elif os.path.exists(groovy_path):
-                with open(groovy_path, "r", encoding="utf-8") as f:
-                    txt = f.read()
-                header = '''def keystoreProperties = new Properties()
-def keystorePropertiesFile = rootProject.file('key.properties')
-if (keystorePropertiesFile.exists()) {
-    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
-}
-'''
-                if "keystoreProperties" not in txt:
-                    txt = header + "\n" + txt
-                signing_block = '''    signingConfigs {
-        release {
-            keyAlias keystoreProperties['keyAlias']
-            keyPassword keystoreProperties['keyPassword']
-            storeFile file(keystoreProperties['storeFile'])
-            storePassword keystoreProperties['storePassword']
-        }
-    }
-    buildTypes {'''
-                txt = txt.replace("    buildTypes {", signing_block, 1)
-                txt = txt.replace("signingConfig = signingConfigs.debug", "signingConfig = signingConfigs.release")
-                txt = txt.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
-                with open(groovy_path, "w", encoding="utf-8") as f:
-                    f.write(txt)
-                print("Patched build.gradle for permanent release signing.")
-            SIGNPY
-          fi
-
           python3 - << 'PYEOF'
+          import os, base64
+
+          # 1) Optional permanent keystore signing if ANDROID_KEYSTORE_B64 secret is set
+          ks_b64 = os.environ.get("ANDROID_KEYSTORE_B64", "").strip()
+          if ks_b64:
+              with open("android/app/release.jks", "wb") as f:
+                  f.write(base64.b64decode(ks_b64))
+              with open("android/key.properties", "w", encoding="utf-8") as f:
+                  f.write("storePassword=KomutPaneli2026!\nkeyPassword=KomutPaneli2026!\nkeyAlias=komut_paneli\nstoreFile=release.jks\n")
+
+              kts_path = "android/app/build.gradle.kts"
+              groovy_path = "android/app/build.gradle"
+              if os.path.exists(kts_path):
+                  with open(kts_path, "r", encoding="utf-8") as f:
+                      txt = f.read()
+                  header = (
+                      'import java.util.Properties\n'
+                      'import java.io.FileInputStream\n'
+                      'val keystoreProperties = Properties()\n'
+                      'val keystorePropertiesFile = rootProject.file("key.properties")\n'
+                      'if (keystorePropertiesFile.exists()) {\n'
+                      '    keystoreProperties.load(FileInputStream(keystorePropertiesFile))\n'
+                      '}\n'
+                  )
+                  if "keystoreProperties" not in txt:
+                      txt = header + "\n" + txt
+                  signing_block = (
+                      '    signingConfigs {\n'
+                      '        create("release") {\n'
+                      '            keyAlias = keystoreProperties.getProperty("keyAlias")\n'
+                      '            keyPassword = keystoreProperties.getProperty("keyPassword")\n'
+                      '            storeFile = file(keystoreProperties.getProperty("storeFile"))\n'
+                      '            storePassword = keystoreProperties.getProperty("storePassword")\n'
+                      '        }\n'
+                      '    }\n'
+                      '    buildTypes {'
+                  )
+                  txt = txt.replace("    buildTypes {", signing_block, 1)
+                  txt = txt.replace('signingConfig = signingConfigs.getByName("debug")', 'signingConfig = signingConfigs.getByName("release")')
+                  with open(kts_path, "w", encoding="utf-8") as f:
+                      f.write(txt)
+                  print("Patched build.gradle.kts for permanent release signing.")
+              elif os.path.exists(groovy_path):
+                  with open(groovy_path, "r", encoding="utf-8") as f:
+                      txt = f.read()
+                  header = (
+                      "def keystoreProperties = new Properties()\n"
+                      "def keystorePropertiesFile = rootProject.file('key.properties')\n"
+                      "if (keystorePropertiesFile.exists()) {\n"
+                      "    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))\n"
+                      "}\n"
+                  )
+                  if "keystoreProperties" not in txt:
+                      txt = header + "\n" + txt
+                  signing_block = (
+                      "    signingConfigs {\n"
+                      "        release {\n"
+                      "            keyAlias keystoreProperties['keyAlias']\n"
+                      "            keyPassword keystoreProperties['keyPassword']\n"
+                      "            storeFile file(keystoreProperties['storeFile'])\n"
+                      "            storePassword keystoreProperties['storePassword']\n"
+                      "        }\n"
+                      "    }\n"
+                      "    buildTypes {"
+                  )
+                  txt = txt.replace("    buildTypes {", signing_block, 1)
+                  txt = txt.replace("signingConfig = signingConfigs.debug", "signingConfig = signingConfigs.release")
+                  txt = txt.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
+                  with open(groovy_path, "w", encoding="utf-8") as f:
+                      f.write(txt)
+                  print("Patched build.gradle for permanent release signing.")
+
+          # 2) Patch AndroidManifest.xml
           p = "android/app/src/main/AndroidManifest.xml"
           with open(p, "r", encoding="utf-8") as f:
               txt = f.read()
@@ -138,10 +142,12 @@ if (keystorePropertiesFile.exists()) {
 
           txt = txt.replace('android:label="flutter_ar_test"', 'android:label="Komut Paneli"')
 
-          svc_tag = '''        <service
-            android:name=".CommandForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />'''
+          svc_tag = (
+              '        <service\n'
+              '            android:name=".CommandForegroundService"\n'
+              '            android:exported="false"\n'
+              '            android:foregroundServiceType="dataSync" />'
+          )
           if "CommandForegroundService" not in txt:
               txt = txt.replace("</application>", f"{svc_tag}\n    </application>", 1)
 
