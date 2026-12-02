@@ -1,0 +1,132 @@
+name: Protokol v2 - Grafikli Rapor ve Akilli Tarama
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_input:
+        description: 'Siteler ve/veya "bildir" anahtar kelimesi (orn: google.com, github.com, bildir)'
+        required: false
+        default: ''
+      mode:
+        description: 'Calisma modu (once veya cyclic)'
+        required: false
+        default: 'once'
+      run_tag:
+        description: 'Eslesme etiketi'
+        required: false
+        default: ''
+
+jobs:
+  execute-command:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rapor kutuphanelerini kur
+        run: pip install -q matplotlib fpdf2
+
+      - name: Tarama yap, PNG grafik ve PDF rapor uret
+        env:
+          USER_INPUT: ${{ github.event.inputs.user_input }}
+          RUN_MODE: ${{ github.event.inputs.mode }}
+        run: |
+          mkdir -p out_bundle
+          python3 - << 'PYEOF'
+          import os, re, json, time, datetime, urllib.request, urllib.error
+          import matplotlib
+          matplotlib.use("Agg")
+          import matplotlib.pyplot as plt
+          from fpdf import FPDF
+
+          raw = os.environ.get("USER_INPUT", "").strip()
+          tokens = [t.strip() for t in re.split(r'[,;\s]+', raw) if t.strip()]
+
+          force_notify = any(t.lower() in ("bildir", "alert", "notify") for t in tokens)
+          targets = [t for t in tokens if t.lower() not in ("bildir", "alert", "notify")]
+          if not targets:
+              targets = ["https://www.google.com", "https://github.com", "https://flutter.dev", "https://www.wikipedia.org"]
+
+          results = []
+          details = {}
+          slow_or_err = False
+
+          for t in targets[:6]:
+              url = t if t.startswith(("http://", "https://")) else f"https://{t}"
+              short_name = re.sub(r'^https?://(www\.)?', '', url).split('/')[0]
+              t0 = time.perf_counter()
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "CommandDeckV2/1.0"})
+                  with urllib.request.urlopen(req, timeout=10) as resp:
+                      ms = int((time.perf_counter() - t0) * 1000)
+                      ok = (200 <= resp.status < 400)
+                      if not ok or ms > 1200:
+                          slow_or_err = True
+                      results.append((short_name, ms, f"OK {resp.status}", ok))
+                      details[short_name] = f"OK ({resp.status}) • {ms} ms"
+              except Exception as e:
+                  ms = int((time.perf_counter() - t0) * 1000)
+                  slow_or_err = True
+                  results.append((short_name, ms, type(e).__name__, False))
+                  details[short_name] = f"HATA ({type(e).__name__}) • {ms} ms"
+
+          now_tr = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+          avg_ms = int(sum(r[1] for r in results) / len(results)) if results else 0
+          should_notify = force_notify or slow_or_err
+
+          names = [r[0] for r in results]
+          latencies = [r[1] for r in results]
+          colors = ["#43A047" if r[3] else "#E53935" for r in results]
+
+          fig, ax = plt.subplots(figsize=(7, 3.8), dpi=150)
+          bars = ax.barh(names, latencies, color=colors)
+          ax.set_xlabel("Yanit Suresi (ms)")
+          ax.set_title(f"Site Yanit Sureleri • {now_tr} (TR)")
+          ax.invert_yaxis()
+          for bar, ms in zip(bars, latencies):
+              ax.text(bar.get_width() + 8, bar.get_y() + bar.get_height()/2, f"{ms} ms", va="center", fontsize=9)
+          plt.tight_layout()
+          chart_path = "out_bundle/yanit_grafigi.png"
+          plt.savefig(chart_path)
+          plt.close()
+
+          pdf = FPDF()
+          pdf.add_page()
+          pdf.set_font("Helvetica", "B", 16)
+          pdf.cell(0, 10, "Komut Paneli - Durum Raporu (Protokol v2)", new_x="LMARGIN", new_y="NEXT")
+          pdf.set_font("Helvetica", "", 11)
+          pdf.cell(0, 8, f"Saat: {now_tr} (TR) | Ortalama Yanit: {avg_ms} ms | Bildirim Bayragi: {should_notify}", new_x="LMARGIN", new_y="NEXT")
+          pdf.ln(4)
+          for n, ms, st, _ in results:
+              pdf.cell(0, 8, f"- {n}: {st} ({ms} ms)", new_x="LMARGIN", new_y="NEXT")
+          pdf.ln(4)
+          pdf.image(chart_path, w=175)
+          pdf_path = "out_bundle/durum_raporu.pdf"
+          pdf.output(pdf_path)
+
+          out = {
+              "status": "warning" if slow_or_err else "ok",
+              "title": "Grafikli Rapor & Akilli Tarama",
+              "summary": f"{len(results)} site tarandi • Ort: {avg_ms} ms • PNG grafik ve PDF rapor eklendi.",
+              "details": {
+                  **details,
+                  "Akilli Bildirim (notify)": "EVET (Bildirim tetiklendi)" if should_notify else "HAYIR (Sessiz tur)"
+              },
+              "notify": should_notify,
+              "notify_message": f"Bulgu! Ort: {avg_ms} ms ({len(results)} site). Grafik ve PDF hazir.",
+              "download_urls": [
+                  {
+                      "label": "GitHub Surumler Sayfasi",
+                      "url": "https://github.com/Aktarya/Flutter-a-r-/releases"
+                  }
+              ],
+              "timestamp": f"{now_tr} (TR)"
+          }
+          with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+              json.dump(out, f, ensure_ascii=False, indent=2)
+          print(json.dumps(out, ensure_ascii=False, indent=2))
+          PYEOF
+
+      - name: Cikti paketini yukle (JSON + PNG + PDF)
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-result
+          path: out_bundle/
+          retention-days: 1

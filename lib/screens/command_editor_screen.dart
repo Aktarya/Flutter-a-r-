@@ -21,6 +21,7 @@ class CommandEditorScreen extends StatefulWidget {
 class _CommandEditorScreenState extends State<CommandEditorScreen> {
   late String _selectedProfileId;
   late CommandMode _mode;
+  late CyclicNotificationPolicy _notifPolicy;
   late int _colorValue;
   late String _iconKey;
 
@@ -32,7 +33,6 @@ class _CommandEditorScreenState extends State<CommandEditorScreen> {
   final _inputHintCtrl = TextEditingController();
   final _intervalCtrl = TextEditingController();
 
-  // Hybrid mode: 0 = pick existing workflow, 1 = write/push new script
   int _sourceTab = 0;
   String _scriptLang = 'python';
   final _newFileCtrl = TextEditingController(text: 'cmd_custom.yml');
@@ -40,6 +40,7 @@ class _CommandEditorScreenState extends State<CommandEditorScreen> {
     text: '''import json, os, datetime
 
 user_in = os.environ.get("USER_INPUT", "").strip()
+# out_bundle/ klasorune koydugunuz gorsel/PDF/dosyalar uygulamaya otomatik eklenir
 out = {
     "status": "ok",
     "title": "Ozel Komut Sonucu",
@@ -48,9 +49,11 @@ out = {
         "Mod": os.environ.get("RUN_MODE", "once"),
         "UTC": datetime.datetime.utcnow().strftime("%H:%M:%S")
     },
+    "notify": True,
+    "notify_message": "Komut basariyla tamamlandi!",
     "timestamp": datetime.datetime.utcnow().strftime("%H:%M:%S UTC")
 }
-with open("result.json", "w", encoding="utf-8") as f:
+with open("out_bundle/result.json", "w", encoding="utf-8") as f:
     json.dump(out, f, ensure_ascii=False, indent=2)
 ''',
   );
@@ -66,6 +69,7 @@ with open("result.json", "w", encoding="utf-8") as f:
     _selectedProfileId = ex?.profileId ??
         (widget.profiles.isNotEmpty ? widget.profiles.first.id : '');
     _mode = ex?.mode ?? CommandMode.oneShot;
+    _notifPolicy = ex?.cyclicNotificationPolicy ?? CyclicNotificationPolicy.everyCycle;
     _colorValue = ex?.colorValue ?? CommandItem.availableColors.first;
     _iconKey = ex?.iconKey ?? 'terminal';
 
@@ -95,9 +99,7 @@ with open("result.json", "w", encoding="utf-8") as f:
     setState(() => _loadingWorkflows = true);
     try {
       final list = await widget.githubService.listWorkflows(profile);
-      if (mounted) {
-        setState(() => _remoteWorkflows = list);
-      }
+      if (mounted) setState(() => _remoteWorkflows = list);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -173,6 +175,7 @@ with open("result.json", "w", encoding="utf-8") as f:
       profileId: profile.id,
       workflowFile: workflowFile,
       mode: _mode,
+      cyclicNotificationPolicy: _notifPolicy,
       buttonLabel: _btnLabelCtrl.text.trim().isEmpty
           ? (_mode.isCyclic ? 'Baslat' : 'Calistir')
           : _btnLabelCtrl.text.trim(),
@@ -233,7 +236,7 @@ with open("result.json", "w", encoding="utf-8") as f:
             controller: _titleCtrl,
             decoration: const InputDecoration(
               labelText: 'Komut Paneli Basligi',
-              hintText: 'Orn: Site Hiz ve Durum Kontrolu',
+              hintText: 'Orn: Grafikli Rapor & Tarama',
               border: OutlineInputBorder(),
             ),
           ),
@@ -303,6 +306,22 @@ with open("result.json", "w", encoding="utf-8") as f:
                 border: OutlineInputBorder(),
               ),
             ),
+            const SizedBox(height: 12),
+            const Text('Dongusel Bildirim Tercihi',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            ...CyclicNotificationPolicy.values.map((pol) {
+              return RadioListTile<CyclicNotificationPolicy>(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(pol.label, style: const TextStyle(fontSize: 13.5)),
+                value: pol,
+                groupValue: _notifPolicy,
+                onChanged: (v) {
+                  if (v != null) setState(() => _notifPolicy = v);
+                },
+              );
+            }),
           ],
           if (_mode.requiresInput) ...[
             const SizedBox(height: 12),
@@ -310,7 +329,7 @@ with open("result.json", "w", encoding="utf-8") as f:
               controller: _inputHintCtrl,
               decoration: const InputDecoration(
                 labelText: 'Girdi Kutusu Ipucu',
-                hintText: 'Orn: URL girin (google.com, github.com)',
+                hintText: 'Orn: google.com, github.com veya bildir',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -376,7 +395,7 @@ with open("result.json", "w", encoding="utf-8") as f:
                     controller: _workflowCtrl,
                     decoration: const InputDecoration(
                       labelText: 'Workflow Dosya Adi',
-                      hintText: 'Orn: cmd_site_monitor.yml',
+                      hintText: 'Orn: cmd_v2_showcase.yml',
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -448,7 +467,7 @@ with open("result.json", "w", encoding="utf-8") as f:
               maxLines: 12,
               style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
               decoration: const InputDecoration(
-                labelText: 'Komut Kodu (result.json uretmeli)',
+                labelText: 'Komut Kodu (out_bundle/result.json + ek dosyalar)',
                 border: OutlineInputBorder(),
                 alignLabelWithHint: true,
               ),

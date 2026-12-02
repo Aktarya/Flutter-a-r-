@@ -2,12 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 import '../models/app_models.dart';
 
 class RunProgressSnapshot {
-  final String status; // queued, in_progress, completed
-  final String? conclusion; // success, failure, cancelled, etc.
-  final double progress; // 0.0..1.0
+  final String status;
+  final String? conclusion;
+  final double progress;
   final String currentStep;
   final String htmlUrl;
 
@@ -55,23 +56,25 @@ class GitHubProtocolService {
     }
     final data = jsonDecode(resp.body) as Map<String, dynamic>;
     final list = (data['workflows'] as List<dynamic>? ?? []);
-    return list.map((w) {
-      final m = w as Map<String, dynamic>;
-      return RemoteWorkflowInfo(
-        id: (m['id'] as num).toInt(),
-        name: m['name'] as String? ?? 'Workflow',
-        path: m['path'] as String? ?? '',
-        state: m['state'] as String? ?? 'active',
-      );
-    }).where((w) => w.path.endsWith('.yml') || w.path.endsWith('.yaml')).toList();
+    return list
+        .map((w) {
+          final m = w as Map<String, dynamic>;
+          return RemoteWorkflowInfo(
+            id: (m['id'] as num).toInt(),
+            name: m['name'] as String? ?? 'Workflow',
+            path: m['path'] as String? ?? '',
+            state: m['state'] as String? ?? 'active',
+          );
+        })
+        .where((w) => w.path.endsWith('.yml') || w.path.endsWith('.yaml'))
+        .toList();
   }
 
-  /// Hybrid mode: wraps user's Python or Bash script into Protocol v1 workflow and commits to repo.
   Future<void> deployCommandWorkflow({
     required RepoProfile profile,
     required String workflowFileName,
     required String displayName,
-    required String language, // 'python' or 'bash'
+    required String language,
     required String scriptBody,
   }) async {
     final cleanName = workflowFileName.endsWith('.yml')
@@ -85,7 +88,6 @@ class GitHubProtocolService {
       scriptBody: scriptBody,
     );
 
-    // Check if file already exists to get its sha
     String? existingSha;
     final checkResp = await http
         .get(_api(profile, '/contents/$path?ref=${profile.branch}'),
@@ -139,6 +141,7 @@ class GitHubProtocolService {
           RUN_MODE: \${{ github.event.inputs.mode }}
           RUN_TAG: \${{ github.event.inputs.run_tag }}
         run: |
+          mkdir -p out_bundle
           python3 - << 'PYEOF'
 $indentedScript
           PYEOF'''
@@ -148,6 +151,7 @@ $indentedScript
           RUN_MODE: \${{ github.event.inputs.mode }}
           RUN_TAG: \${{ github.event.inputs.run_tag }}
         run: |
+          mkdir -p out_bundle
 $indentedScript''';
 
     return '''name: $displayName
@@ -177,17 +181,18 @@ jobs:
 
 $runBlock
 
-      - name: Ciktiyi dogrula
+      - name: Cikti paketini hazirla
         run: |
-          if [ ! -f "result.json" ]; then
-            echo '{"status":"ok","title":"$displayName","summary":"Komut tamamlandi ancak ozel result.json uretilmedi.","details":{}}' > result.json
+          if [ -f "result.json" ]; then cp result.json out_bundle/result.json; fi
+          if [ ! -f "out_bundle/result.json" ]; then
+            echo '{"status":"ok","title":"$displayName","summary":"Komut tamamlandi.","details":{},"notify":true}' > out_bundle/result.json
           fi
 
       - name: Sonucu yukle
         uses: actions/upload-artifact@v4
         with:
           name: $artifactName
-          path: $resultFileName
+          path: out_bundle/
           retention-days: 1
 ''';
   }
@@ -330,14 +335,17 @@ $runBlock
     required int cycleNumber,
     required String? conclusion,
   }) async {
+    final entryId = '${runId}_${DateTime.now().millisecondsSinceEpoch}';
     final nowStr = _formatTime(DateTime.now());
     if (conclusion != 'success') {
       return CommandOutputEntry(
+        id: entryId,
         timestamp: nowStr,
         status: conclusion == 'cancelled' ? 'warning' : 'error',
         title: conclusion == 'cancelled' ? 'Islem Durduruldu' : 'Calistirma Hatasi',
         summary: 'GitHub Actions sonucu: ${conclusion ?? "bilinmiyor"}',
         cycleNumber: cycleNumber,
+        notifyFlag: conclusion != 'cancelled',
       );
     }
 
@@ -346,6 +354,7 @@ $runBlock
         .timeout(const Duration(seconds: 15));
     if (artResp.statusCode != 200) {
       return CommandOutputEntry(
+        id: entryId,
         timestamp: nowStr,
         status: 'warning',
         title: 'Tamamlandi',
@@ -368,6 +377,7 @@ $runBlock
 
     if (target == null) {
       return CommandOutputEntry(
+        id: entryId,
         timestamp: nowStr,
         status: 'ok',
         title: 'Islem Tamamlandi',
@@ -378,40 +388,93 @@ $runBlock
 
     final downloadUrl = target['archive_download_url'] as String;
     final zipBytes = await _downloadWithStripAuthRedirect(downloadUrl, profile);
-
     final archive = ZipDecoder().decodeBytes(zipBytes);
+
+    Map<String, dynamic>? parsedJson;
+    final attachments = <OutputFileAttachment>[];
+
+    final docsDir = await getApplicationDocumentsDirectory();
+    final saveDir = Directory('${docsDir.path}/cmd_files/$entryId');
+
     for (final file in archive) {
-      if (file.isFile && (file.name == resultFileName || file.name.endsWith('.json'))) {
-        final content = utf8.decode(file.content as List<int>);
-        final parsed = jsonDecode(content) as Map<String, dynamic>;
-        final detailsObj = parsed['details'];
-        String detailsText = '';
-        if (detailsObj is Map) {
-          detailsText = detailsObj.entries
-              .map((e) => '${e.key}: ${e.value}')
-              .join('\n');
-        } else if (detailsObj is List) {
-          detailsText = detailsObj.map((e) => '• $e').join('\n');
-        } else if (detailsObj != null) {
-          detailsText = detailsObj.toString();
+      if (!file.isFile) continue;
+      final baseName = file.name.split('/').last;
+      if (baseName.isEmpty) continue;
+      final bytes = file.content as List<int>;
+
+      if (baseName == resultFileName && parsedJson == null) {
+        try {
+          parsedJson = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+          continue;
+        } catch (_) {}
+      }
+
+      if (!await saveDir.exists()) {
+        await saveDir.create(recursive: true);
+      }
+      final outFile = File('${saveDir.path}/$baseName');
+      await outFile.writeAsBytes(bytes, flush: true);
+      attachments.add(
+        OutputFileAttachment(
+          fileName: baseName,
+          localPath: outFile.path,
+          sizeBytes: bytes.length,
+        ),
+      );
+    }
+
+    if (parsedJson != null) {
+      final detailsObj = parsedJson['details'];
+      String detailsText = '';
+      if (detailsObj is Map) {
+        detailsText = detailsObj.entries.map((e) => '${e.key}: ${e.value}').join('\n');
+      } else if (detailsObj is List) {
+        detailsText = detailsObj.map((e) => '• $e').join('\n');
+      } else if (detailsObj != null) {
+        detailsText = detailsObj.toString();
+      }
+
+      final links = <OutputDownloadLink>[];
+      final rawLinks = parsedJson['download_urls'];
+      if (rawLinks is List) {
+        for (final item in rawLinks) {
+          if (item is Map<String, dynamic> && (item['url'] as String? ?? '').isNotEmpty) {
+            links.add(OutputDownloadLink.fromJson(item));
+          }
         }
-        return CommandOutputEntry(
-          timestamp: (parsed['timestamp'] as String?) ?? nowStr,
-          status: (parsed['status'] as String?) ?? 'ok',
-          title: (parsed['title'] as String?) ?? 'Sonuc',
-          summary: (parsed['summary'] as String?) ?? '',
-          detailsText: detailsText,
-          cycleNumber: cycleNumber,
+      } else if (parsedJson['download_url'] is String &&
+          (parsedJson['download_url'] as String).isNotEmpty) {
+        links.add(
+          OutputDownloadLink(
+            label: 'Dosyayi Indir',
+            url: parsedJson['download_url'] as String,
+          ),
         );
       }
+
+      return CommandOutputEntry(
+        id: entryId,
+        timestamp: (parsedJson['timestamp'] as String?) ?? nowStr,
+        status: (parsedJson['status'] as String?) ?? 'ok',
+        title: (parsedJson['title'] as String?) ?? 'Sonuc',
+        summary: (parsedJson['summary'] as String?) ?? '',
+        detailsText: detailsText,
+        cycleNumber: cycleNumber,
+        notifyFlag: parsedJson['notify'] == true,
+        notifyMessage: (parsedJson['notify_message'] as String?) ?? '',
+        attachments: attachments,
+        downloadLinks: links,
+      );
     }
 
     return CommandOutputEntry(
+      id: entryId,
       timestamp: nowStr,
       status: 'ok',
-      title: 'Tamamlandi',
-      summary: 'Cikti paketi indirildi ancak result.json bulunamadi.',
+      title: 'Dosya Ciktisi Alindi',
+      summary: '${attachments.length} dosya indirildi.',
       cycleNumber: cycleNumber,
+      attachments: attachments,
     );
   }
 
@@ -430,7 +493,7 @@ $runBlock
         final loc = resp.headers.value(HttpHeaders.locationHeader);
         if (loc == null) throw Exception('Yonlendirme adresi bos');
         final blobResp =
-            await http.get(Uri.parse(loc)).timeout(const Duration(seconds: 45));
+            await http.get(Uri.parse(loc)).timeout(const Duration(seconds: 60));
         if (blobResp.statusCode != 200) {
           throw Exception('Artifact indirilemedi (${blobResp.statusCode})');
         }

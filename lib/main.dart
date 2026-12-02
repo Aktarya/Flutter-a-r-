@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'screens/home_screen.dart';
+import 'services/command_engine.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
   runApp(const CommandDeckApp());
 }
 
@@ -13,7 +15,14 @@ class CommandDeckApp extends StatefulWidget {
 }
 
 class _CommandDeckAppState extends State<CommandDeckApp> {
+  final CommandEngine _engine = CommandEngine();
   bool _darkMode = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _engine.init();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -33,6 +42,7 @@ class _CommandDeckAppState extends State<CommandDeckApp> {
         useMaterial3: true,
       ),
       home: HomeScreen(
+        engine: _engine,
         darkMode: _darkMode,
         onToggleTheme: () => setState(() => _darkMode = !_darkMode),
       ),

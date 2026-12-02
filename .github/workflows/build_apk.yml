@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - 'lib/**'
+      - 'native_android/**'
       - 'pubspec.yaml'
       - 'test/**'
       - '.github/workflows/build_apk.yml'
@@ -29,7 +30,7 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Generate Android scaffolding if missing
+      - name: Generate Android scaffolding and inject native service
         run: |
           if [ ! -d "android" ]; then
             cp pubspec.yaml /tmp/pubspec.yaml.bak
@@ -40,14 +41,41 @@ jobs:
             rm -rf lib test
             cp -r /tmp/lib_bak lib
             cp -r /tmp/test_bak test
-            # Ensure INTERNET permission is present in AndroidManifest.xml
-            MANIFEST="android/app/src/main/AndroidManifest.xml"
-            if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
-              sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' "$MANIFEST"
-            fi
-            # Update app display label to Komut Paneli
-            sed -i 's/android:label="flutter_ar_test"/android:label="Komut Paneli"/' "$MANIFEST"
           fi
+
+          KOTLIN_DIR="android/app/src/main/kotlin/com/aktarya/flutter_ar_test"
+          mkdir -p "$KOTLIN_DIR"
+          cp native_android/MainActivity.kt "$KOTLIN_DIR/MainActivity.kt"
+          cp native_android/CommandForegroundService.kt "$KOTLIN_DIR/CommandForegroundService.kt"
+
+          python3 - << 'PYEOF'
+          p = "android/app/src/main/AndroidManifest.xml"
+          with open(p, "r", encoding="utf-8") as f:
+              txt = f.read()
+
+          perms = [
+              '<uses-permission android:name="android.permission.INTERNET"/>',
+              '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',
+              '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>',
+              '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>',
+          ]
+          inject_perms = "\n    ".join([pm for pm in perms if pm not in txt])
+          if inject_perms:
+              txt = txt.replace("<application", f"{inject_perms}\n    <application", 1)
+
+          txt = txt.replace('android:label="flutter_ar_test"', 'android:label="Komut Paneli"')
+
+          svc_tag = '''        <service
+            android:name=".CommandForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />'''
+          if "CommandForegroundService" not in txt:
+              txt = txt.replace("</application>", f"{svc_tag}\n    </application>", 1)
+
+          with open(p, "w", encoding="utf-8") as f:
+              f.write(txt)
+          print("AndroidManifest.xml patched successfully.")
+          PYEOF
 
       - name: Get dependencies
         run: flutter pub get

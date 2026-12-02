@@ -1,17 +1,19 @@
 import 'package:flutter/material.dart';
 import '../models/app_models.dart';
-import '../services/github_protocol_service.dart';
-import '../services/storage_service.dart';
+import '../services/command_engine.dart';
 import '../widgets/command_card.dart';
 import 'command_editor_screen.dart';
+import 'command_outputs_screen.dart';
 import 'profiles_screen.dart';
 
 class HomeScreen extends StatefulWidget {
+  final CommandEngine engine;
   final bool darkMode;
   final VoidCallback onToggleTheme;
 
   const HomeScreen({
     super.key,
+    required this.engine,
     required this.darkMode,
     required this.onToggleTheme,
   });
@@ -21,37 +23,47 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  final StorageService _storage = StorageService();
-  final GitHubProtocolService _github = GitHubProtocolService();
-
-  List<RepoProfile> _profiles = [];
-  List<CommandItem> _commands = [];
   CommandMode? _filterMode;
-  bool _loaded = false;
 
   @override
   void initState() {
     super.initState();
-    _loadAll();
+    widget.engine.addListener(_onUpdate);
+    widget.engine.nativeBridge.setNotificationTapHandler(_openOutputsById);
+    _checkInitialLaunchNotification();
   }
 
-  Future<void> _loadAll() async {
-    final p = await _storage.loadProfiles();
-    final c = await _storage.loadCommands();
-    if (mounted) {
-      setState(() {
-        _profiles = p;
-        _commands = c;
-        _loaded = true;
+  Future<void> _checkInitialLaunchNotification() async {
+    final initialId = await widget.engine.nativeBridge.getInitialCommandId();
+    if (initialId != null && initialId.isNotEmpty && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _openOutputsById(initialId);
       });
     }
   }
 
-  RepoProfile? _profileById(String id) {
-    for (final p in _profiles) {
-      if (p.id == id) return p;
-    }
-    return null;
+  @override
+  void dispose() {
+    widget.engine.removeListener(_onUpdate);
+    super.dispose();
+  }
+
+  void _onUpdate() {
+    if (mounted) setState(() {});
+  }
+
+  void _openOutputsById(String commandId) {
+    if (!mounted) return;
+    if (widget.engine.commandById(commandId) == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CommandOutputsScreen(
+          commandId: commandId,
+          engine: widget.engine,
+        ),
+      ),
+    );
   }
 
   Future<void> _openProfiles() async {
@@ -59,24 +71,21 @@ class _HomeScreenState extends State<HomeScreen> {
       context,
       MaterialPageRoute(
         builder: (_) => ProfilesScreen(
-          profiles: _profiles,
-          githubService: _github,
-          onChanged: (updated) async {
-            setState(() => _profiles = updated);
-            await _storage.saveProfiles(updated);
-          },
+          profiles: widget.engine.profiles,
+          githubService: widget.engine.github,
+          onChanged: (updated) => widget.engine.updateProfiles(updated),
         ),
       ),
     );
   }
 
   Future<void> _openCommandEditor([CommandItem? existing]) async {
-    if (_profiles.isEmpty) {
+    if (widget.engine.profiles.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Once sag ustten bir GitHub Depo Profili ekleyin.')),
       );
       await _openProfiles();
-      if (_profiles.isEmpty) return;
+      if (widget.engine.profiles.isEmpty) return;
     }
 
     if (!mounted) return;
@@ -84,23 +93,15 @@ class _HomeScreenState extends State<HomeScreen> {
       context,
       MaterialPageRoute(
         builder: (_) => CommandEditorScreen(
-          profiles: _profiles,
-          githubService: _github,
+          profiles: widget.engine.profiles,
+          githubService: widget.engine.github,
           existing: existing,
         ),
       ),
     );
 
     if (res != null) {
-      setState(() {
-        final idx = _commands.indexWhere((e) => e.id == res.id);
-        if (idx >= 0) {
-          _commands[idx] = res;
-        } else {
-          _commands.add(res);
-        }
-      });
-      await _storage.saveCommands(_commands);
+      await widget.engine.upsertCommand(res);
     }
   }
 
@@ -109,7 +110,7 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Komutu Sil'),
-        content: Text('"${cmd.title}" panelini silmek istiyor musunuz?'),
+        content: Text('"${cmd.title}" panelini ve kayitli ciktilarini silmek istiyor musunuz?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Iptal')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Sil')),
@@ -117,8 +118,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
     if (ok == true) {
-      setState(() => _commands.removeWhere((e) => e.id == cmd.id));
-      await _storage.saveCommands(_commands);
+      await widget.engine.deleteCommand(cmd.id);
     }
   }
 
@@ -126,24 +126,28 @@ class _HomeScreenState extends State<HomeScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Iletisim Protokolu (v1)'),
+        title: const Text('Iletisim Protokolu (v2)'),
         content: const SingleChildScrollView(
           child: SelectableText(
-            'Uygulama ile GitHub Actions arasindaki standart dil:\n\n'
+            'Uygulama ↔ GitHub Actions Protokol v2:\n\n'
             '1. TETIKLEME (workflow_dispatch):\n'
             '   inputs: user_input, mode (once/cyclic), run_tag\n\n'
-            '2. ILERLEME TAKIBI:\n'
-            '   Uygulama, is adimlarini (jobs/steps) okuyarak canli % ilerleme gosterir.\n\n'
-            '3. STANDART CIKTI:\n'
-            '   Komut, "result.json" dosyasini "command-result" artifact olarak yukler:\n'
+            '2. CANLI ILERLEME & ARKA PLAN:\n'
+            '   Aktif gorevler Android Foreground Service ile arka planda kesintisiz calisir.\n\n'
+            '3. ZENGIN CIKTI (command-result artifact):\n'
+            '   Artifact klasorune result.json yaninda istediginiz PNG/JPG/PDF/CSV/APK dosyalarini koyabilirsiniz.\n'
+            '   result.json ornegi:\n'
             '   {\n'
             '     "status": "ok | warning | error",\n'
             '     "title": "Baslik",\n'
-            '     "summary": "Ozet metin",\n'
+            '     "summary": "Ozet",\n'
             '     "details": {"Anahtar": "Deger"},\n'
+            '     "notify": true,\n'
+            '     "notify_message": "Bildirim metni",\n'
+            '     "download_urls": [{"label": "APK Indir", "url": "https://..."}],\n'
             '     "timestamp": "HH:MM:SS"\n'
             '   }',
-            style: TextStyle(fontSize: 13),
+            style: TextStyle(fontSize: 12.5),
           ),
         ),
         actions: [
@@ -155,16 +159,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final commands = widget.engine.commands;
     final visibleCommands = _filterMode == null
-        ? _commands
-        : _commands.where((c) => c.mode == _filterMode).toList();
+        ? commands
+        : commands.where((c) => c.mode == _filterMode).toList();
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Komut Paneli'),
         actions: [
           IconButton(
-            tooltip: 'Iletisim Protokolu',
+            tooltip: 'Protokol v2 Rehberi',
             icon: const Icon(Icons.help_outline),
             onPressed: _showProtocolGuide,
           ),
@@ -185,18 +190,18 @@ class _HomeScreenState extends State<HomeScreen> {
         icon: const Icon(Icons.add_box_outlined),
         label: const Text('Yeni Komut'),
       ),
-      body: !_loaded
+      body: !widget.engine.loaded
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
-                if (_commands.isNotEmpty)
+                if (commands.isNotEmpty)
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     child: Row(
                       children: [
                         FilterChip(
-                          label: Text('Tumu (${_commands.length})'),
+                          label: Text('Tumu (${commands.length})'),
                           selected: _filterMode == null,
                           onSelected: (_) => setState(() => _filterMode = null),
                         ),
@@ -225,10 +230,10 @@ class _HomeScreenState extends State<HomeScreen> {
                             return CommandCard(
                               key: ValueKey(cmd.id),
                               command: cmd,
-                              profile: _profileById(cmd.profileId),
-                              githubService: _github,
+                              engine: widget.engine,
                               onEdit: () => _openCommandEditor(cmd),
                               onDelete: () => _deleteCommand(cmd),
+                              onOpenOutputs: () => _openOutputsById(cmd.id),
                             );
                           },
                         ),
@@ -252,18 +257,18 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 16),
             const Text(
-              'Komut Paneliniz Hazir',
+              'Komut Paneli v1.2',
               style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             Text(
-              _profiles.isEmpty
+              widget.engine.profiles.isEmpty
                   ? '1. Once GitHub depo ve token profilinizi ekleyin.\n2. Ardindan hazir veya yeni kodlu komut panelleri olusturun.'
                   : 'Depo profiliniz hazir! Alttaki "Yeni Komut" tusuna basarak ilk panelinizi olusturabilirsiniz.',
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 20),
-            if (_profiles.isEmpty)
+            if (widget.engine.profiles.isEmpty)
               FilledButton.icon(
                 onPressed: _openProfiles,
                 icon: const Icon(Icons.vpn_key_outlined),

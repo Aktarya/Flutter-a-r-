@@ -45,6 +45,36 @@ enum CommandMode {
   }
 }
 
+enum CyclicNotificationPolicy {
+  everyCycle,
+  onlyWhenFlagged;
+
+  String get label {
+    switch (this) {
+      case CyclicNotificationPolicy.everyCycle:
+        return 'Her tur bitince bildir (Varsayilan)';
+      case CyclicNotificationPolicy.onlyWhenFlagged:
+        return 'Sadece YAML notify:true derse bildir (Tarama modu)';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case CyclicNotificationPolicy.everyCycle:
+        return 'Her turda bildirim';
+      case CyclicNotificationPolicy.onlyWhenFlagged:
+        return 'Akilli bildirim (notify:true)';
+    }
+  }
+
+  static CyclicNotificationPolicy fromString(String? value) {
+    return CyclicNotificationPolicy.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => CyclicNotificationPolicy.everyCycle,
+    );
+  }
+}
+
 class RepoProfile {
   final String id;
   final String name;
@@ -90,6 +120,7 @@ class CommandItem {
   final String profileId;
   final String workflowFile;
   final CommandMode mode;
+  final CyclicNotificationPolicy cyclicNotificationPolicy;
   final String buttonLabel;
   final String stopButtonLabel;
   final String inputHint;
@@ -104,6 +135,7 @@ class CommandItem {
     required this.profileId,
     required this.workflowFile,
     required this.mode,
+    this.cyclicNotificationPolicy = CyclicNotificationPolicy.everyCycle,
     this.buttonLabel = 'Calistir',
     this.stopButtonLabel = 'Durdur',
     this.inputHint = 'Girdi yazin veya yapistirin...',
@@ -113,7 +145,6 @@ class CommandItem {
   });
 
   Color get color => Color(colorValue);
-
   IconData get iconData => iconForKey(iconKey);
 
   static IconData iconForKey(String key) {
@@ -150,14 +181,14 @@ class CommandItem {
   ];
 
   static const List<int> availableColors = [
-    0xFF3F51B5, // Indigo
-    0xFF00897B, // Teal
-    0xFF1E88E5, // Blue
-    0xFF8E24AA, // Purple
-    0xFFE53935, // Red
-    0xFFFB8C00, // Orange
-    0xFF43A047, // Green
-    0xFF546E7A, // BlueGrey
+    0xFF3F51B5,
+    0xFF00897B,
+    0xFF1E88E5,
+    0xFF8E24AA,
+    0xFFE53935,
+    0xFFFB8C00,
+    0xFF43A047,
+    0xFF546E7A,
   ];
 
   Map<String, dynamic> toJson() => {
@@ -167,6 +198,7 @@ class CommandItem {
         'profileId': profileId,
         'workflowFile': workflowFile,
         'mode': mode.name,
+        'cyclicNotificationPolicy': cyclicNotificationPolicy.name,
         'buttonLabel': buttonLabel,
         'stopButtonLabel': stopButtonLabel,
         'inputHint': inputHint,
@@ -182,6 +214,9 @@ class CommandItem {
         profileId: json['profileId'] as String? ?? '',
         workflowFile: json['workflowFile'] as String? ?? '',
         mode: CommandMode.fromString(json['mode'] as String?),
+        cyclicNotificationPolicy: CyclicNotificationPolicy.fromString(
+          json['cyclicNotificationPolicy'] as String?,
+        ),
         buttonLabel: json['buttonLabel'] as String? ?? 'Calistir',
         stopButtonLabel: json['stopButtonLabel'] as String? ?? 'Durdur',
         inputHint: json['inputHint'] as String? ?? 'Girdi yazin veya yapistirin...',
@@ -191,22 +226,120 @@ class CommandItem {
       );
 }
 
+class OutputFileAttachment {
+  final String fileName;
+  final String localPath;
+  final int sizeBytes;
+
+  const OutputFileAttachment({
+    required this.fileName,
+    required this.localPath,
+    required this.sizeBytes,
+  });
+
+  bool get isImage {
+    final l = fileName.toLowerCase();
+    return l.endsWith('.png') ||
+        l.endsWith('.jpg') ||
+        l.endsWith('.jpeg') ||
+        l.endsWith('.webp') ||
+        l.endsWith('.gif');
+  }
+
+  String get sizeLabel {
+    if (sizeBytes < 1024) return '$sizeBytes B';
+    if (sizeBytes < 1024 * 1024) return '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
+    return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'fileName': fileName,
+        'localPath': localPath,
+        'sizeBytes': sizeBytes,
+      };
+
+  factory OutputFileAttachment.fromJson(Map<String, dynamic> json) =>
+      OutputFileAttachment(
+        fileName: json['fileName'] as String? ?? 'dosya',
+        localPath: json['localPath'] as String? ?? '',
+        sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class OutputDownloadLink {
+  final String label;
+  final String url;
+
+  const OutputDownloadLink({required this.label, required this.url});
+
+  Map<String, dynamic> toJson() => {'label': label, 'url': url};
+
+  factory OutputDownloadLink.fromJson(Map<String, dynamic> json) =>
+      OutputDownloadLink(
+        label: json['label'] as String? ?? 'Dosyayi Indir',
+        url: json['url'] as String? ?? '',
+      );
+}
+
 class CommandOutputEntry {
+  final String id;
   final String timestamp;
-  final String status; // ok, warning, error
+  final String status;
   final String title;
   final String summary;
   final String detailsText;
   final int cycleNumber;
+  final bool notifyFlag;
+  final String notifyMessage;
+  final List<OutputFileAttachment> attachments;
+  final List<OutputDownloadLink> downloadLinks;
 
   const CommandOutputEntry({
+    required this.id,
     required this.timestamp,
     required this.status,
     required this.title,
     required this.summary,
     this.detailsText = '',
     this.cycleNumber = 1,
+    this.notifyFlag = false,
+    this.notifyMessage = '',
+    this.attachments = const [],
+    this.downloadLinks = const [],
   });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'timestamp': timestamp,
+        'status': status,
+        'title': title,
+        'summary': summary,
+        'detailsText': detailsText,
+        'cycleNumber': cycleNumber,
+        'notifyFlag': notifyFlag,
+        'notifyMessage': notifyMessage,
+        'attachments': attachments.map((e) => e.toJson()).toList(),
+        'downloadLinks': downloadLinks.map((e) => e.toJson()).toList(),
+      };
+
+  factory CommandOutputEntry.fromJson(Map<String, dynamic> json) =>
+      CommandOutputEntry(
+        id: json['id'] as String? ?? DateTime.now().millisecondsSinceEpoch.toString(),
+        timestamp: json['timestamp'] as String? ?? '',
+        status: json['status'] as String? ?? 'ok',
+        title: json['title'] as String? ?? 'Sonuc',
+        summary: json['summary'] as String? ?? '',
+        detailsText: json['detailsText'] as String? ?? '',
+        cycleNumber: (json['cycleNumber'] as num?)?.toInt() ?? 1,
+        notifyFlag: json['notifyFlag'] as bool? ?? false,
+        notifyMessage: json['notifyMessage'] as String? ?? '',
+        attachments: (json['attachments'] as List<dynamic>? ?? [])
+            .map((e) => OutputFileAttachment.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        downloadLinks: (json['downloadLinks'] as List<dynamic>? ?? [])
+            .map((e) => OutputDownloadLink.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
 }
 
 class RemoteWorkflowInfo {
