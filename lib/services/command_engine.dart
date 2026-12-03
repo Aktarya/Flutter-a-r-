@@ -55,7 +55,6 @@ class CommandEngine extends ChangeNotifier {
       _outputs[c.id] = await storage.loadOutputs(c.id);
     }
 
-    // Re-attach to any tasks still running in the native Android Service!
     final activeMap = await nativeBridge.getActiveStates();
     activeMap.forEach((cmdId, stateMap) {
       runtimeOf(cmdId).applyMap(stateMap);
@@ -169,7 +168,11 @@ class CommandEngine extends ChangeNotifier {
     }
   }
 
-  Future<void> startCommand(CommandItem cmd, {String inputText = ''}) async {
+  Future<void> startCommand(
+    CommandItem cmd, {
+    String inputText = '',
+    List<PickedInputFile> inputFiles = const [],
+  }) async {
     final profile = profileById(cmd.profileId);
     if (profile == null) return;
 
@@ -181,13 +184,54 @@ class CommandEngine extends ChangeNotifier {
     st.isRunning = true;
     st.cyclicActive = cmd.mode.isCyclic;
     st.progress = 0.05;
-    st.statusText = 'Arka plan servisi baslatiliyor...';
+    st.statusText = inputFiles.isNotEmpty
+        ? 'Dosyalar hazirlaniyor...'
+        : 'Arka plan servisi baslatiliyor...';
     notifyListeners();
 
     await nativeBridge.startNativeTask(
       commandJson: jsonEncode(cmd.toJson()),
       profileJson: jsonEncode(profile.toJson()),
       inputText: inputText,
+      inputFilesJson: jsonEncode(inputFiles.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<void> continueInteractiveStep({
+    required CommandItem cmd,
+    required CommandOutputEntry entry,
+    required String buttonLabel,
+    required String buttonValue,
+    String inputText = '',
+    List<PickedInputFile> inputFiles = const [],
+  }) async {
+    final profile = profileById(cmd.profileId);
+    final ns = entry.nextStep;
+    if (profile == null || ns == null) return;
+
+    // Mark step resolved in local storage so user sees their choice
+    final list = List<CommandOutputEntry>.from(_outputs[cmd.id] ?? []);
+    final idx = list.indexWhere((e) => e.id == entry.id);
+    if (idx >= 0) {
+      list[idx] = list[idx].copyWithNextStep(ns.copyWithResolved(buttonLabel));
+      _outputs[cmd.id] = list;
+      await storage.saveOutputs(cmd.id, list);
+    }
+
+    final st = runtimeOf(cmd.id);
+    st.isRunning = true;
+    st.cyclicActive = false;
+    st.progress = 0.05;
+    st.statusText = 'Seciminiz gonderiliyor: $buttonLabel...';
+    notifyListeners();
+
+    await nativeBridge.startNativeTask(
+      commandJson: jsonEncode(cmd.toJson()),
+      profileJson: jsonEncode(profile.toJson()),
+      inputText: inputText,
+      inputFilesJson: jsonEncode(inputFiles.map((e) => e.toJson()).toList()),
+      sessionId: ns.sessionId,
+      actionValue: buttonValue,
     );
   }
 

@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import '../models/app_models.dart';
 
 class NativeBridgeService {
   static const MethodChannel _channel = MethodChannel('com.aktarya.komutpaneli/native');
@@ -63,15 +64,38 @@ class NativeBridgeService {
     } catch (_) {}
   }
 
+  Future<List<PickedInputFile>> pickFiles() async {
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('pickFiles');
+      if (raw == null) return [];
+      return raw.map((item) {
+        final m = item as Map<dynamic, dynamic>;
+        return PickedInputFile(
+          fileName: m['fileName'] as String? ?? 'dosya',
+          localPath: m['localPath'] as String? ?? '',
+          sizeBytes: (m['sizeBytes'] as num?)?.toInt() ?? 0,
+        );
+      }).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
   Future<void> startNativeTask({
     required String commandJson,
     required String profileJson,
     required String inputText,
+    String inputFilesJson = '[]',
+    String sessionId = '',
+    String actionValue = '',
   }) async {
     await _channel.invokeMethod('startNativeTask', {
       'commandJson': commandJson,
       'profileJson': profileJson,
       'inputText': inputText,
+      'inputFilesJson': inputFilesJson,
+      'sessionId': sessionId,
+      'actionValue': actionValue,
     });
   }
 

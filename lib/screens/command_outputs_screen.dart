@@ -20,6 +20,9 @@ class CommandOutputsScreen extends StatefulWidget {
 
 class _CommandOutputsScreenState extends State<CommandOutputsScreen> {
   final Set<String> _selectedIds = {};
+  final Map<String, TextEditingController> _stepTextCtrls = {};
+  final Map<String, List<PickedInputFile>> _stepPickedFiles = {};
+
   bool get _selectionMode => _selectedIds.isNotEmpty;
 
   @override
@@ -31,12 +34,21 @@ class _CommandOutputsScreenState extends State<CommandOutputsScreen> {
   @override
   void dispose() {
     widget.engine.removeListener(_onEngineUpdate);
+    for (final c in _stepTextCtrls.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
   void _onEngineUpdate() {
     if (mounted) setState(() {});
   }
+
+  TextEditingController _ctrlFor(String entryId) =>
+      _stepTextCtrls.putIfAbsent(entryId, () => TextEditingController());
+
+  List<PickedInputFile> _filesFor(String entryId) =>
+      _stepPickedFiles.putIfAbsent(entryId, () => []);
 
   void _toggleSelect(String id) {
     setState(() {
@@ -227,7 +239,8 @@ class _CommandOutputsScreenState extends State<CommandOutputsScreen> {
                     padding: const EdgeInsets.all(14),
                     itemCount: outputs.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 12),
-                    itemBuilder: (context, idx) => _buildFullOutputCard(outputs[idx], cmd),
+                    itemBuilder: (context, idx) =>
+                        _buildFullOutputCard(outputs[idx], cmd, st.isRunning),
                   ),
           ),
         ],
@@ -235,7 +248,7 @@ class _CommandOutputsScreenState extends State<CommandOutputsScreen> {
     );
   }
 
-  Widget _buildFullOutputCard(CommandOutputEntry out, CommandItem? cmd) {
+  Widget _buildFullOutputCard(CommandOutputEntry out, CommandItem? cmd, bool isRunning) {
     final selected = _selectedIds.contains(out.id);
     Color badgeColor;
     IconData badgeIcon;
@@ -293,17 +306,11 @@ class _CommandOutputsScreenState extends State<CommandOutputsScreen> {
                           (cmd?.mode.isCyclic ?? false)
                               ? 'Tur #${out.cycleNumber} • ${out.title}'
                               : out.title,
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                          ),
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                         ),
                         Row(
                           children: [
-                            Text(
-                              out.timestamp,
-                              style: Theme.of(context).textTheme.labelSmall,
-                            ),
+                            Text(out.timestamp, style: Theme.of(context).textTheme.labelSmall),
                             if (out.notifyFlag) ...[
                               const SizedBox(width: 8),
                               Container(
@@ -470,9 +477,149 @@ class _CommandOutputsScreenState extends State<CommandOutputsScreen> {
                   }).toList(),
                 ),
               ],
+              // Protocol v3 Interactive Decision / Continuation Panel
+              if (out.nextStep != null && cmd != null) ...[
+                const SizedBox(height: 14),
+                _buildInteractiveNextStepBox(out, out.nextStep!, cmd, isRunning),
+              ],
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildInteractiveNextStepBox(
+    CommandOutputEntry out,
+    InteractiveNextStep ns,
+    CommandItem cmd,
+    bool isRunning,
+  ) {
+    final resolved = ns.resolvedLabel != null;
+    final txtCtrl = _ctrlFor(out.id);
+    final files = _filesFor(out.id);
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: resolved
+            ? Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35)
+            : Colors.amber.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: resolved ? Theme.of(context).colorScheme.outlineVariant : Colors.amber,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                resolved ? Icons.check_circle : Icons.touch_app,
+                size: 18,
+                color: resolved ? Colors.green : Colors.amber.shade700,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  ns.prompt,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                ),
+              ),
+            ],
+          ),
+          if (resolved) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Seciminiz: ${ns.resolvedLabel}',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: Colors.green.shade400,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ] else ...[
+            if (ns.allowTextInput) ...[
+              const SizedBox(height: 10),
+              TextField(
+                controller: txtCtrl,
+                enabled: !isRunning,
+                decoration: InputDecoration(
+                  hintText: ns.inputHint,
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ],
+            if (ns.allowFileInput) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: isRunning
+                        ? null
+                        : () async {
+                            final picked = await widget.engine.nativeBridge.pickFiles();
+                            if (picked.isNotEmpty && mounted) {
+                              setState(() => files.addAll(picked));
+                            }
+                          },
+                    icon: const Icon(Icons.attach_file, size: 16),
+                    label: const Text('Dosya Ekle'),
+                  ),
+                  ...files.asMap().entries.map((e) => InputChip(
+                        label: Text(e.value.fileName),
+                        onDeleted: isRunning
+                            ? null
+                            : () => setState(() => files.removeAt(e.key)),
+                      )),
+                ],
+              ),
+            ],
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: ns.buttons.map((btn) {
+                void trigger() {
+                  widget.engine.continueInteractiveStep(
+                    cmd: cmd,
+                    entry: out,
+                    buttonLabel: btn.label,
+                    buttonValue: btn.value,
+                    inputText: ns.allowTextInput ? txtCtrl.text.trim() : '',
+                    inputFiles: ns.allowFileInput ? List<PickedInputFile>.from(files) : const [],
+                  );
+                }
+
+                if (btn.style == 'danger') {
+                  return FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.red.shade600,
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed: isRunning ? null : trigger,
+                    child: Text(btn.label),
+                  );
+                }
+                if (btn.style == 'secondary') {
+                  return FilledButton.tonal(
+                    onPressed: isRunning ? null : trigger,
+                    child: Text(btn.label),
+                  );
+                }
+                return FilledButton(
+                  onPressed: isRunning ? null : trigger,
+                  child: Text(btn.label),
+                );
+              }).toList(),
+            ),
+          ],
+        ],
       ),
     );
   }

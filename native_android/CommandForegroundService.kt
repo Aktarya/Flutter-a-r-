@@ -17,9 +17,11 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.util.Date
@@ -38,6 +40,9 @@ class CommandForegroundService : Service() {
         const val EXTRA_COMMAND_JSON = "EXTRA_COMMAND_JSON"
         const val EXTRA_PROFILE_JSON = "EXTRA_PROFILE_JSON"
         const val EXTRA_INPUT_TEXT = "EXTRA_INPUT_TEXT"
+        const val EXTRA_INPUT_FILES_JSON = "EXTRA_INPUT_FILES_JSON"
+        const val EXTRA_SESSION_ID = "EXTRA_SESSION_ID"
+        const val EXTRA_ACTION_VALUE = "EXTRA_ACTION_VALUE"
         const val EXTRA_COMMAND_ID = "EXTRA_COMMAND_ID"
     }
 
@@ -65,9 +70,13 @@ class CommandForegroundService : Service() {
                 val cmdStr = intent.getStringExtra(EXTRA_COMMAND_JSON) ?: return START_NOT_STICKY
                 val profStr = intent.getStringExtra(EXTRA_PROFILE_JSON) ?: return START_NOT_STICKY
                 val inputText = intent.getStringExtra(EXTRA_INPUT_TEXT) ?: ""
+                val inputFilesStr = intent.getStringExtra(EXTRA_INPUT_FILES_JSON) ?: "[]"
+                val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: ""
+                val actionValue = intent.getStringExtra(EXTRA_ACTION_VALUE) ?: ""
                 val cmdJson = JSONObject(cmdStr)
                 val profJson = JSONObject(profStr)
-                startTaskWorker(cmdJson, profJson, inputText)
+                val inputFiles = try { JSONArray(inputFilesStr) } catch (_: Exception) { JSONArray() }
+                startTaskWorker(cmdJson, profJson, inputText, inputFiles, sessionId, actionValue)
             }
             ACTION_STOP_TASK -> {
                 val cmdId = intent.getStringExtra(EXTRA_COMMAND_ID) ?: return START_NOT_STICKY
@@ -81,7 +90,6 @@ class CommandForegroundService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep running if any task is active! Only stop if completely idle.
         if (TaskRuntimeStore.activeCount() == 0) {
             releaseWakeLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -103,16 +111,14 @@ class CommandForegroundService : Service() {
                 wakeLock?.setReferenceCounted(false)
             }
             if (wakeLock?.isHeld == false) {
-                wakeLock?.acquire(6 * 60 * 60 * 1000L) // up to 6 hours safety cap
+                wakeLock?.acquire(6 * 60 * 60 * 1000L)
             }
         } catch (_: Exception) {}
     }
 
     private fun releaseWakeLock() {
         try {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
-            }
+            if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {}
     }
 
@@ -145,14 +151,22 @@ class CommandForegroundService : Service() {
         }
     }
 
-    private fun startTaskWorker(cmd: JSONObject, prof: JSONObject, inputText: String) {
+    private fun startTaskWorker(
+        cmd: JSONObject,
+        prof: JSONObject,
+        inputText: String,
+        inputFiles: JSONArray,
+        sessionId: String,
+        actionValue: String
+    ) {
         val cmdId = cmd.getString("id")
         val existing = TaskRuntimeStore.states[cmdId]
         if (existing != null && existing.isRunning) return
 
         val title = cmd.optString("title", "Komut")
         val mode = cmd.optString("mode", "oneShot")
-        val isCyclic = (mode == "cyclic" || mode == "cyclicInput")
+        val isContinuation = sessionId.isNotEmpty()
+        val isCyclic = !isContinuation && (mode == "cyclic" || mode == "cyclicInput" || mode == "complexCyclic")
         val protocolMode = if (isCyclic) "cyclic" else "once"
         val notifPolicy = cmd.optString("cyclicNotificationPolicy", "everyCycle")
         val intervalSec = cmd.optInt("cycleIntervalSeconds", 15).coerceIn(5, 3600)
@@ -169,7 +183,7 @@ class CommandForegroundService : Service() {
             stopRequested = false,
             activeRunId = null,
             progress = 0.05,
-            statusText = "GitHub deposuna emir gonderiliyor...",
+            statusText = if (isContinuation) "Sonraki asama baslatiliyor..." else "GitHub deposuna emir gonderiliyor...",
             cycleCount = 0,
             commandTitle = title,
             owner = owner,
@@ -189,7 +203,7 @@ class CommandForegroundService : Service() {
                         st.cycleCount++
                         runSingleCycle(
                             cmdId, title, workflowFile, protocolMode, isCyclic, notifPolicy,
-                            owner, repo, branch, token, inputText, st.cycleCount, st
+                            owner, repo, branch, token, inputText, inputFiles, "", "", st.cycleCount, st
                         )
                         if (st.stopRequested) break
 
@@ -207,7 +221,7 @@ class CommandForegroundService : Service() {
                 } else {
                     runSingleCycle(
                         cmdId, title, workflowFile, protocolMode, false, notifPolicy,
-                        owner, repo, branch, token, inputText, 1, st
+                        owner, repo, branch, token, inputText, inputFiles, sessionId, actionValue, 1, st
                     )
                 }
             } catch (_: InterruptedException) {
@@ -251,12 +265,91 @@ class CommandForegroundService : Service() {
 
     private fun stopAllTasks() {
         val ids = TaskRuntimeStore.states.keys.toList()
-        for (id in ids) {
-            stopSingleTask(id)
-        }
+        for (id in ids) stopSingleTask(id)
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun uploadInputFilesToInbox(
+        base: String,
+        branch: String,
+        token: String,
+        inputFiles: JSONArray,
+        cmdId: String,
+        st: TaskLiveState
+    ): String {
+        if (inputFiles.length() == 0) return ""
+        st.progress = 0.06
+        st.statusText = "${inputFiles.length()} girdi dosyasi yukleniyor..."
+        TaskRuntimeStore.emitState(cmdId)
+
+        // Ensure _cmd_inbox release exists
+        var uploadBaseUrl = ""
+        val (rCode, rBody) = ghGet("$base/releases/tags/_cmd_inbox", token)
+        if (rCode == 200) {
+            uploadBaseUrl = JSONObject(rBody).getString("upload_url").substringBefore("{")
+        } else {
+            val createBody = JSONObject().apply {
+                put("tag_name", "_cmd_inbox")
+                put("target_commitish", branch)
+                put("name", "Komut Paneli Gecici Girdi Kutusu")
+                put("body", "Uygulamadan gonderilen gecici dosya girdileri.")
+                put("draft", false)
+                put("prerelease", true)
+            }
+            val (cCode, cBody) = ghPostWithBody("$base/releases", token, createBody.toString())
+            if (cCode != 201 && cCode != 200) {
+                throw Exception("Gecici girdi kutusu (_cmd_inbox) olusturulamadi (HTTP $cCode)")
+            }
+            uploadBaseUrl = JSONObject(cBody).getString("upload_url").substringBefore("{")
+        }
+
+        val uploadedArr = JSONArray()
+        for (i in 0 until inputFiles.length()) {
+            val item = inputFiles.getJSONObject(i)
+            val localPath = item.getString("localPath")
+            val origName = item.optString("fileName", "file_$i")
+            val file = File(localPath)
+            if (!file.exists()) continue
+
+            val safeName = origName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val assetName = "in_${System.currentTimeMillis()}_${i}_$safeName"
+            val encName = URLEncoder.encode(assetName, "UTF-8")
+            val upUrl = "$uploadBaseUrl?name=$encName"
+
+            val conn = (URL(upUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 20000
+                readTimeout = 60000
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("Content-Type", "application/octet-stream")
+                setRequestProperty("Content-Length", file.length().toString())
+            }
+            try {
+                FileInputStream(file).use { input ->
+                    conn.outputStream.use { output -> input.copyTo(output) }
+                }
+                val code = conn.responseCode
+                val respStr = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() } ?: ""
+                if (code != 201 && code != 200) {
+                    throw Exception("Dosya yuklenemedi ($origName, HTTP $code)")
+                }
+                val assetJson = JSONObject(respStr)
+                uploadedArr.put(JSONObject().apply {
+                    put("name", origName)
+                    put("asset_name", assetName)
+                    put("asset_id", assetJson.getLong("id"))
+                    put("url", assetJson.getString("browser_download_url"))
+                })
+            } finally {
+                conn.disconnect()
+            }
+        }
+        return uploadedArr.toString()
     }
 
     private fun runSingleCycle(
@@ -271,11 +364,16 @@ class CommandForegroundService : Service() {
         branch: String,
         token: String,
         inputText: String,
+        inputFiles: JSONArray,
+        sessionId: String,
+        actionValue: String,
         cycleNum: Int,
         st: TaskLiveState
     ) {
         val base = "https://api.github.com/repos/$owner/$repo"
         try {
+            val uploadedFilesJson = uploadInputFilesToInbox(base, branch, token, inputFiles, cmdId, st)
+
             val startedMs = System.currentTimeMillis()
             val runTag = "${cmdId}_$startedMs"
 
@@ -284,20 +382,27 @@ class CommandForegroundService : Service() {
             TaskRuntimeStore.emitState(cmdId)
             updateForegroundOrStop("$title (%8)")
 
+            val inputsObj = JSONObject().apply {
+                put("user_input", inputText)
+                put("mode", protocolMode)
+                put("run_tag", runTag)
+                if (uploadedFilesJson.isNotEmpty()) {
+                    put("input_files_json", uploadedFilesJson)
+                }
+                if (sessionId.isNotEmpty()) {
+                    put("session_id", sessionId)
+                    put("action_value", actionValue)
+                }
+            }
             val dispatchBody = JSONObject().apply {
                 put("ref", branch)
-                put("inputs", JSONObject().apply {
-                    put("user_input", inputText)
-                    put("mode", protocolMode)
-                    put("run_tag", runTag)
-                })
+                put("inputs", inputsObj)
             }
             val dispCode = ghPost("$base/actions/workflows/$workflowFile/dispatches", token, dispatchBody.toString())
             if (dispCode != 204 && dispCode != 200) {
                 throw Exception("Emir gonderilemedi (HTTP $dispCode)")
             }
 
-            // Poll for newly created run
             var runId: Long? = null
             for (i in 0 until 15) {
                 if (st.stopRequested) return
@@ -311,7 +416,6 @@ class CommandForegroundService : Service() {
             }
             st.activeRunId = runId
 
-            // Poll progress
             var conclusion: String? = null
             for (i in 0 until 120) {
                 if (st.stopRequested) return
@@ -340,10 +444,11 @@ class CommandForegroundService : Service() {
             TaskRuntimeStore.emitState(cmdId)
 
             val notifyFlag = entryObj.optBoolean("notifyFlag", false)
+            val hasNextStep = !entryObj.isNull("nextStep")
             val shouldNotify = if (!isCyclic) {
                 true
             } else {
-                if (notifPolicy == "everyCycle") true else notifyFlag
+                if (notifPolicy == "everyCycle") true else (notifyFlag || hasNextStep)
             }
 
             if (shouldNotify) {
@@ -355,7 +460,13 @@ class CommandForegroundService : Service() {
                     summary.isNotEmpty() -> summary
                     else -> entryTitle
                 }
-                val nTitle = if (isCyclic) "$title (Tur #$cycleNum)" else "$title • Tamamlandi"
+                val nTitle = if (hasNextStep) {
+                    "$title • Onay / Secim Bekliyor"
+                } else if (isCyclic) {
+                    "$title (Tur #$cycleNum)"
+                } else {
+                    "$title • Tamamlandi"
+                }
                 showResultNotification(cmdId, nTitle, body)
             }
         } catch (e: Exception) {
@@ -491,7 +602,6 @@ class CommandForegroundService : Service() {
 
         var parsedJson: JSONObject? = null
         val attachmentsArr = JSONArray()
-        // Flutter path_provider getApplicationDocumentsDirectory() points to <dataDir>/app_flutter
         val flutterDocsDir = File(applicationContext.filesDir.parentFile, "app_flutter")
         val saveDir = File(flutterDocsDir, "cmd_files/$entryId")
 
@@ -577,7 +687,8 @@ class CommandForegroundService : Service() {
                 }
             }
 
-            return JSONObject().apply {
+            val nextStepRaw = pj.optJSONObject("next_step")
+            val resultObj = JSONObject().apply {
                 put("id", entryId)
                 put("timestamp", pj.optString("timestamp", now).ifEmpty { now })
                 put("status", pj.optString("status", "ok"))
@@ -589,7 +700,11 @@ class CommandForegroundService : Service() {
                 put("notifyMessage", pj.optString("notify_message", ""))
                 put("attachments", attachmentsArr)
                 put("downloadLinks", linksArr)
+                if (nextStepRaw != null) {
+                    put("nextStep", nextStepRaw)
+                }
             }
+            return resultObj
         }
 
         return JSONObject().apply {
@@ -662,6 +777,11 @@ class CommandForegroundService : Service() {
     }
 
     private fun ghPost(urlStr: String, token: String, jsonBody: String?): Int {
+        val (code, _) = ghPostWithBody(urlStr, token, jsonBody)
+        return code
+    }
+
+    private fun ghPostWithBody(urlStr: String, token: String, jsonBody: String?): Pair<Int, String> {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15000
@@ -678,7 +798,10 @@ class CommandForegroundService : Service() {
             if (jsonBody != null) {
                 conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
             }
-            conn.responseCode
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            Pair(code, body)
         } finally {
             conn.disconnect()
         }

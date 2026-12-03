@@ -1,6 +1,7 @@
 package com.aktarya.flutter_ar_test
 
 import android.Manifest
+import android.app.Activity
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -21,10 +23,12 @@ class MainActivity : FlutterActivity() {
         const val CHANNEL = "com.aktarya.komutpaneli/native"
         const val EXTRA_COMMAND_ID = "extra_command_id"
         private const val REQ_NOTIF_PERM = 2001
+        private const val REQ_PICK_FILES = 2002
     }
 
     private var methodChannel: MethodChannel? = null
     private var pendingCommandId: String? = null
+    private var pendingFilePickerResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +58,65 @@ class MainActivity : FlutterActivity() {
             return cmdId
         }
         return null
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_FILES) {
+            val res = pendingFilePickerResult
+            pendingFilePickerResult = null
+            if (res == null) return
+
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                res.success(emptyList<Map<String, Any>>())
+                return
+            }
+
+            val uris = mutableListOf<Uri>()
+            val clip = data.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i)?.uri?.let { uris.add(it) }
+                }
+            } else {
+                data.data?.let { uris.add(it) }
+            }
+
+            val pickedList = mutableListOf<Map<String, Any>>()
+            val cacheDir = File(cacheDir, "picked_inputs")
+            if (!cacheDir.exists()) cacheDir.mkdirs()
+
+            for (uri in uris) {
+                try {
+                    val fileName = queryFileName(uri) ?: "dosya_${System.currentTimeMillis()}"
+                    val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    val outFile = File(cacheDir, "${System.currentTimeMillis()}_$safeName")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(outFile).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    pickedList.add(
+                        mapOf(
+                            "fileName" to fileName,
+                            "localPath" to outFile.absolutePath,
+                            "sizeBytes" to outFile.length().toInt()
+                        )
+                    )
+                } catch (_: Exception) {}
+            }
+            res.success(pickedList)
+        }
+    }
+
+    private fun queryFileName(uri: Uri): String? {
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) {
+                return cursor.getString(idx)
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -91,15 +154,34 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
+                "pickFiles" -> {
+                    if (pendingFilePickerResult != null) {
+                        result.error("BUSY", "Dosya secici zaten acik", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingFilePickerResult = result
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    startActivityForResult(intent, REQ_PICK_FILES)
+                }
                 "startNativeTask" -> {
                     val cmdJson = call.argument<String>("commandJson") ?: ""
                     val profJson = call.argument<String>("profileJson") ?: ""
                     val inputText = call.argument<String>("inputText") ?: ""
+                    val inputFilesJson = call.argument<String>("inputFilesJson") ?: "[]"
+                    val sessionId = call.argument<String>("sessionId") ?: ""
+                    val actionValue = call.argument<String>("actionValue") ?: ""
                     val svcIntent = Intent(this, CommandForegroundService::class.java).apply {
                         action = CommandForegroundService.ACTION_START_TASK
                         putExtra(CommandForegroundService.EXTRA_COMMAND_JSON, cmdJson)
                         putExtra(CommandForegroundService.EXTRA_PROFILE_JSON, profJson)
                         putExtra(CommandForegroundService.EXTRA_INPUT_TEXT, inputText)
+                        putExtra(CommandForegroundService.EXTRA_INPUT_FILES_JSON, inputFilesJson)
+                        putExtra(CommandForegroundService.EXTRA_SESSION_ID, sessionId)
+                        putExtra(CommandForegroundService.EXTRA_ACTION_VALUE, actionValue)
                     }
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

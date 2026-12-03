@@ -27,6 +27,7 @@ class CommandCard extends StatefulWidget {
 class _CommandCardState extends State<CommandCard> {
   bool _expanded = false;
   final TextEditingController _inputController = TextEditingController();
+  final List<PickedInputFile> _pickedFiles = [];
 
   @override
   void dispose() {
@@ -41,6 +42,13 @@ class _CommandCardState extends State<CommandCard> {
     }
   }
 
+  Future<void> _pickInputFiles() async {
+    final files = await widget.engine.nativeBridge.pickFiles();
+    if (files.isNotEmpty && mounted) {
+      setState(() => _pickedFiles.addAll(files));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final cmd = widget.command;
@@ -49,6 +57,9 @@ class _CommandCardState extends State<CommandCard> {
     final outputs = widget.engine.outputsOf(cmd.id);
     final accent = cmd.color;
     final scheme = Theme.of(context).colorScheme;
+    final hasPendingInteractive = outputs.isNotEmpty &&
+        outputs.first.nextStep != null &&
+        outputs.first.nextStep!.resolvedLabel == null;
 
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
@@ -57,8 +68,12 @@ class _CommandCardState extends State<CommandCard> {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: BorderSide(
-          color: st.isRunning ? accent : scheme.outlineVariant.withValues(alpha: 0.5),
-          width: st.isRunning ? 1.8 : 1,
+          color: st.isRunning
+              ? accent
+              : (hasPendingInteractive
+                  ? Colors.amber
+                  : scheme.outlineVariant.withValues(alpha: 0.5)),
+          width: (st.isRunning || hasPendingInteractive) ? 1.8 : 1,
         ),
       ),
       child: Column(
@@ -99,13 +114,16 @@ class _CommandCardState extends State<CommandCard> {
                             _miniTag(profile?.name ?? 'Profil Yok', scheme.secondary),
                             if (outputs.isNotEmpty)
                               _miniTag('${outputs.length} cikti', Colors.teal),
+                            if (hasPendingInteractive)
+                              _miniTag('Secim Bekliyor', Colors.amber.shade800),
                           ],
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(width: 8),
-                  if (st.isRunning && cmd.mode.isCyclic)
+                  // Stop button available for BOTH one-shot and cyclic modes!
+                  if (st.isRunning)
                     FilledButton.icon(
                       style: FilledButton.styleFrom(
                         backgroundColor: Colors.red.shade600,
@@ -123,17 +141,18 @@ class _CommandCardState extends State<CommandCard> {
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                       ),
-                      onPressed: st.isRunning
-                          ? null
-                          : () {
-                              setState(() => _expanded = true);
-                              widget.engine.startCommand(
-                                cmd,
-                                inputText: cmd.mode.requiresInput
-                                    ? _inputController.text.trim()
-                                    : '',
-                              );
-                            },
+                      onPressed: () {
+                        setState(() => _expanded = true);
+                        widget.engine.startCommand(
+                          cmd,
+                          inputText: cmd.mode.requiresInput
+                              ? _inputController.text.trim()
+                              : '',
+                          inputFiles: cmd.mode.requiresFiles
+                              ? List<PickedInputFile>.from(_pickedFiles)
+                              : const [],
+                        );
+                      },
                       icon: Icon(
                         cmd.mode.isCyclic ? Icons.autorenew : Icons.play_arrow_rounded,
                         size: 18,
@@ -174,20 +193,9 @@ class _CommandCardState extends State<CommandCard> {
                     ],
                   ),
                   const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          st.statusText,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                      if (!cmd.mode.isCyclic)
-                        TextButton(
-                          onPressed: () => widget.engine.stopCommand(cmd.id),
-                          child: const Text('Iptal Et'),
-                        ),
-                    ],
+                  Text(
+                    st.statusText,
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
               ),
@@ -243,7 +251,7 @@ class _CommandCardState extends State<CommandCard> {
                             maxLines: 2,
                             minLines: 1,
                             decoration: InputDecoration(
-                              labelText: 'Komut Girdisi',
+                              labelText: 'Komut Girdisi (Metin)',
                               hintText: cmd.inputHint,
                               border: const OutlineInputBorder(),
                               isDense: true,
@@ -265,6 +273,36 @@ class _CommandCardState extends State<CommandCard> {
                           onPressed: st.isRunning ? null : _pasteFromClipboard,
                           icon: const Icon(Icons.content_paste),
                         ),
+                      ],
+                    ),
+                  ],
+                  if (cmd.mode.requiresFiles) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: st.isRunning ? null : _pickInputFiles,
+                          icon: const Icon(Icons.attach_file, size: 18),
+                          label: const Text('Gorsel / PDF / Dosya Ekle'),
+                        ),
+                        ..._pickedFiles.asMap().entries.map((e) {
+                          final f = e.value;
+                          return InputChip(
+                            avatar: Icon(
+                              f.fileName.toLowerCase().endsWith('.pdf')
+                                  ? Icons.picture_as_pdf
+                                  : Icons.insert_drive_file_outlined,
+                              size: 16,
+                            ),
+                            label: Text('${f.fileName} (${f.sizeLabel})'),
+                            onDeleted: st.isRunning
+                                ? null
+                                : () => setState(() => _pickedFiles.removeAt(e.key)),
+                          );
+                        }),
                       ],
                     ),
                   ],
@@ -298,6 +336,7 @@ class _CommandCardState extends State<CommandCard> {
 
   Widget _buildCompactPreview(CommandOutputEntry out, CommandItem cmd) {
     final firstImg = out.attachments.where((a) => a.isImage && File(a.localPath).existsSync()).toList();
+    final pendingStep = out.nextStep != null && out.nextStep!.resolvedLabel == null;
     return InkWell(
       onTap: widget.onOpenOutputs,
       borderRadius: BorderRadius.circular(12),
@@ -308,7 +347,8 @@ class _CommandCardState extends State<CommandCard> {
           color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: Theme.of(context).colorScheme.outlineVariant,
+            color: pendingStep ? Colors.amber : Theme.of(context).colorScheme.outlineVariant,
+            width: pendingStep ? 1.5 : 1,
           ),
         ),
         child: Column(
@@ -338,6 +378,30 @@ class _CommandCardState extends State<CommandCard> {
             if (out.summary.isNotEmpty) ...[
               const SizedBox(height: 4),
               Text(out.summary, maxLines: 2, overflow: TextOverflow.ellipsis),
+            ],
+            if (pendingStep) ...[
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.touch_app, size: 16, color: Colors.amber),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        out.nextStep!.prompt,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
             if (firstImg.isNotEmpty) ...[
               const SizedBox(height: 8),
@@ -373,7 +437,9 @@ class _CommandCardState extends State<CommandCard> {
             ],
             const SizedBox(height: 4),
             Text(
-              'Tum detaylar, dosyalar ve gecmis icin dokunun →',
+              pendingStep
+                  ? 'Secim yapmak ve devam etmek icin dokunun →'
+                  : 'Tum detaylar, dosyalar ve gecmis icin dokunun →',
               style: TextStyle(
                 fontSize: 11,
                 color: Theme.of(context).colorScheme.primary,

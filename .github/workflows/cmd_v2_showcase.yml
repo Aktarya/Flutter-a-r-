@@ -1,3 +1,4 @@
+# @cd-meta {"modes":["oneShot","cyclic","oneShotInput","cyclicInput"],"accepts_files":false,"interactive":false}
 name: Protokol v2 - Grafikli Rapor ve Akilli Tarama
 
 on:

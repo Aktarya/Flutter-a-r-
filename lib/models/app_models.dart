@@ -4,10 +4,23 @@ enum CommandMode {
   oneShot,
   cyclic,
   oneShotInput,
-  cyclicInput;
+  cyclicInput,
+  complexInput,
+  complexCyclic;
 
-  bool get isCyclic => this == CommandMode.cyclic || this == CommandMode.cyclicInput;
-  bool get requiresInput => this == CommandMode.oneShotInput || this == CommandMode.cyclicInput;
+  bool get isCyclic =>
+      this == CommandMode.cyclic ||
+      this == CommandMode.cyclicInput ||
+      this == CommandMode.complexCyclic;
+
+  bool get requiresInput =>
+      this == CommandMode.oneShotInput ||
+      this == CommandMode.cyclicInput ||
+      this == CommandMode.complexInput ||
+      this == CommandMode.complexCyclic;
+
+  bool get requiresFiles =>
+      this == CommandMode.complexInput || this == CommandMode.complexCyclic;
 
   String get displayName {
     switch (this) {
@@ -19,6 +32,10 @@ enum CommandMode {
         return 'Girdili Calistir';
       case CommandMode.cyclicInput:
         return 'Girdili Dongusel';
+      case CommandMode.complexInput:
+        return 'Karmasik Girdili (Dosya + Metin)';
+      case CommandMode.complexCyclic:
+        return 'Karmasik Dongusel (Dosya + Metin)';
     }
   }
 
@@ -32,6 +49,10 @@ enum CommandMode {
         return 'Girdili';
       case CommandMode.cyclicInput:
         return 'Girdili Dongu';
+      case CommandMode.complexInput:
+        return 'Dosyali';
+      case CommandMode.complexCyclic:
+        return 'Dosyali Dongu';
     }
   }
 
@@ -43,6 +64,135 @@ enum CommandMode {
       orElse: () => CommandMode.oneShot,
     );
   }
+}
+
+class WorkflowCapabilities {
+  final Set<CommandMode> supportedModes;
+  final bool acceptsFiles;
+  final bool interactive;
+  final bool hasExplicitMeta;
+  final String? defaultButton;
+  final String? inputHint;
+
+  const WorkflowCapabilities({
+    required this.supportedModes,
+    this.acceptsFiles = false,
+    this.interactive = false,
+    this.hasExplicitMeta = false,
+    this.defaultButton,
+    this.inputHint,
+  });
+
+  static WorkflowCapabilities allStandard() => WorkflowCapabilities(
+        supportedModes: {
+          CommandMode.oneShot,
+          CommandMode.cyclic,
+          CommandMode.oneShotInput,
+          CommandMode.cyclicInput,
+        },
+      );
+}
+
+class PickedInputFile {
+  final String fileName;
+  final String localPath;
+  final int sizeBytes;
+
+  const PickedInputFile({
+    required this.fileName,
+    required this.localPath,
+    required this.sizeBytes,
+  });
+
+  String get sizeLabel {
+    if (sizeBytes < 1024) return '$sizeBytes B';
+    if (sizeBytes < 1024 * 1024) return '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
+    return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'fileName': fileName,
+        'localPath': localPath,
+        'sizeBytes': sizeBytes,
+      };
+}
+
+class InteractiveButton {
+  final String label;
+  final String value;
+  final String style; // primary, secondary, danger
+
+  const InteractiveButton({
+    required this.label,
+    required this.value,
+    this.style = 'primary',
+  });
+
+  Map<String, dynamic> toJson() => {
+        'label': label,
+        'value': value,
+        'style': style,
+      };
+
+  factory InteractiveButton.fromJson(Map<String, dynamic> json) =>
+      InteractiveButton(
+        label: json['label'] as String? ?? 'Devam',
+        value: json['value'] as String? ?? 'ok',
+        style: json['style'] as String? ?? 'primary',
+      );
+}
+
+class InteractiveNextStep {
+  final String prompt;
+  final String sessionId;
+  final List<InteractiveButton> buttons;
+  final bool allowTextInput;
+  final bool allowFileInput;
+  final String inputHint;
+  final String? resolvedLabel;
+
+  const InteractiveNextStep({
+    required this.prompt,
+    required this.sessionId,
+    this.buttons = const [],
+    this.allowTextInput = false,
+    this.allowFileInput = false,
+    this.inputHint = 'Ek metin veya not yazabilirsiniz...',
+    this.resolvedLabel,
+  });
+
+  InteractiveNextStep copyWithResolved(String chosenLabel) => InteractiveNextStep(
+        prompt: prompt,
+        sessionId: sessionId,
+        buttons: buttons,
+        allowTextInput: allowTextInput,
+        allowFileInput: allowFileInput,
+        inputHint: inputHint,
+        resolvedLabel: chosenLabel,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'prompt': prompt,
+        'session_id': sessionId,
+        'buttons': buttons.map((b) => b.toJson()).toList(),
+        'allow_text_input': allowTextInput,
+        'allow_file_input': allowFileInput,
+        'input_hint': inputHint,
+        if (resolvedLabel != null) 'resolved_label': resolvedLabel,
+      };
+
+  factory InteractiveNextStep.fromJson(Map<String, dynamic> json) =>
+      InteractiveNextStep(
+        prompt: json['prompt'] as String? ?? 'Devam etmek icin bir secim yapin:',
+        sessionId: json['session_id'] as String? ?? '',
+        buttons: (json['buttons'] as List<dynamic>? ?? [])
+            .map((e) => InteractiveButton.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        allowTextInput: json['allow_text_input'] == true,
+        allowFileInput: json['allow_file_input'] == true,
+        inputHint: json['input_hint'] as String? ?? 'Ek metin veya not yazabilirsiniz...',
+        resolvedLabel: json['resolved_label'] as String?,
+      );
 }
 
 enum CyclicNotificationPolicy {
@@ -293,6 +443,7 @@ class CommandOutputEntry {
   final String notifyMessage;
   final List<OutputFileAttachment> attachments;
   final List<OutputDownloadLink> downloadLinks;
+  final InteractiveNextStep? nextStep;
 
   const CommandOutputEntry({
     required this.id,
@@ -306,7 +457,24 @@ class CommandOutputEntry {
     this.notifyMessage = '',
     this.attachments = const [],
     this.downloadLinks = const [],
+    this.nextStep,
   });
+
+  CommandOutputEntry copyWithNextStep(InteractiveNextStep? updated) =>
+      CommandOutputEntry(
+        id: id,
+        timestamp: timestamp,
+        status: status,
+        title: title,
+        summary: summary,
+        detailsText: detailsText,
+        cycleNumber: cycleNumber,
+        notifyFlag: notifyFlag,
+        notifyMessage: notifyMessage,
+        attachments: attachments,
+        downloadLinks: downloadLinks,
+        nextStep: updated,
+      );
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -320,6 +488,7 @@ class CommandOutputEntry {
         'notifyMessage': notifyMessage,
         'attachments': attachments.map((e) => e.toJson()).toList(),
         'downloadLinks': downloadLinks.map((e) => e.toJson()).toList(),
+        if (nextStep != null) 'nextStep': nextStep!.toJson(),
       };
 
   factory CommandOutputEntry.fromJson(Map<String, dynamic> json) =>
@@ -339,6 +508,9 @@ class CommandOutputEntry {
         downloadLinks: (json['downloadLinks'] as List<dynamic>? ?? [])
             .map((e) => OutputDownloadLink.fromJson(e as Map<String, dynamic>))
             .toList(),
+        nextStep: json['nextStep'] is Map<String, dynamic>
+            ? InteractiveNextStep.fromJson(json['nextStep'] as Map<String, dynamic>)
+            : null,
       );
 }
 

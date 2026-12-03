@@ -40,17 +40,16 @@ class _CommandEditorScreenState extends State<CommandEditorScreen> {
     text: '''import json, os, datetime
 
 user_in = os.environ.get("USER_INPUT", "").strip()
-# out_bundle/ klasorune koydugunuz gorsel/PDF/dosyalar uygulamaya otomatik eklenir
+files_json = os.environ.get("INPUT_FILES_JSON", "").strip()
 out = {
     "status": "ok",
     "title": "Ozel Komut Sonucu",
-    "summary": f"Girdi alindi: {user_in or '(bos)'}",
+    "summary": f"Girdi: {user_in or '(bos)'}",
     "details": {
         "Mod": os.environ.get("RUN_MODE", "once"),
-        "UTC": datetime.datetime.utcnow().strftime("%H:%M:%S")
+        "DosyaGirdisi": "Var" if files_json else "Yok"
     },
     "notify": True,
-    "notify_message": "Komut basariyla tamamlandi!",
     "timestamp": datetime.datetime.utcnow().strftime("%H:%M:%S UTC")
 }
 with open("out_bundle/result.json", "w", encoding="utf-8") as f:
@@ -59,7 +58,9 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
   );
 
   List<RemoteWorkflowInfo> _remoteWorkflows = [];
+  WorkflowCapabilities? _capabilities;
   bool _loadingWorkflows = false;
+  bool _loadingCaps = false;
   bool _deploying = false;
 
   @override
@@ -83,6 +84,9 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
 
     if (_selectedProfileId.isNotEmpty) {
       _fetchWorkflows();
+      if (_workflowCtrl.text.trim().isNotEmpty) {
+        _inspectWorkflow(_workflowCtrl.text.trim());
+      }
     }
   }
 
@@ -108,6 +112,34 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
       }
     } finally {
       if (mounted) setState(() => _loadingWorkflows = false);
+    }
+  }
+
+  Future<void> _inspectWorkflow(String fileName) async {
+    final profile = _currentProfile;
+    if (profile == null || fileName.isEmpty) return;
+    setState(() => _loadingCaps = true);
+    try {
+      final caps = await widget.githubService.fetchWorkflowCapabilities(profile, fileName);
+      if (mounted) {
+        setState(() {
+          _capabilities = caps;
+          if (!caps.supportedModes.contains(_mode) && caps.supportedModes.isNotEmpty) {
+            _mode = caps.supportedModes.first;
+          }
+          if (widget.existing == null) {
+            if (caps.defaultButton != null && caps.defaultButton!.isNotEmpty) {
+              _btnLabelCtrl.text = caps.defaultButton!;
+            }
+            if (caps.inputHint != null && caps.inputHint!.isNotEmpty) {
+              _inputHintCtrl.text = caps.inputHint!;
+            }
+          }
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loadingCaps = false);
     }
   }
 
@@ -193,6 +225,10 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
 
   @override
   Widget build(BuildContext context) {
+    final allowedModes = _sourceTab == 1
+        ? CommandMode.values.toSet()
+        : (_capabilities?.supportedModes ?? CommandMode.values.toSet());
+
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.existing == null ? 'Yeni Komut Olustur' : 'Komutu Duzenle'),
@@ -227,16 +263,196 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
                 .toList(),
             onChanged: (val) {
               if (val == null) return;
-              setState(() => _selectedProfileId = val);
+              setState(() {
+                _selectedProfileId = val;
+                _capabilities = null;
+              });
               _fetchWorkflows();
             },
+          ),
+          const SizedBox(height: 16),
+          const Text('1. GitHub Komut Kaynagi (Hibrit)',
+              style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          SegmentedButton<int>(
+            segments: const [
+              ButtonSegment(
+                value: 0,
+                icon: Icon(Icons.cloud_done_outlined),
+                label: Text('Depodaki Workflow'),
+              ),
+              ButtonSegment(
+                value: 1,
+                icon: Icon(Icons.upload_file),
+                label: Text('Yeni Kod Yaz & Yukle'),
+              ),
+            ],
+            selected: {_sourceTab},
+            onSelectionChanged: (s) => setState(() => _sourceTab = s.first),
+          ),
+          const SizedBox(height: 12),
+          if (_sourceTab == 0) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _workflowCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Workflow Dosya Adi',
+                      hintText: 'Orn: cmd_v3_interactive_studio.yml',
+                      border: OutlineInputBorder(),
+                    ),
+                    onSubmitted: (v) => _inspectWorkflow(v.trim()),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  tooltip: 'Depodan Listele',
+                  onPressed: _loadingWorkflows ? null : _fetchWorkflows,
+                  icon: _loadingWorkflows
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh),
+                ),
+              ],
+            ),
+            if (_remoteWorkflows.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: _remoteWorkflows.map((w) {
+                  return ActionChip(
+                    avatar: const Icon(Icons.bolt, size: 16),
+                    label: Text('${w.name} (${w.fileName})'),
+                    onPressed: () {
+                      setState(() {
+                        _workflowCtrl.text = w.fileName;
+                        if (_titleCtrl.text.trim().isEmpty) {
+                          _titleCtrl.text = w.name;
+                        }
+                      });
+                      _inspectWorkflow(w.fileName);
+                    },
+                  );
+                }).toList(),
+              ),
+            ],
+            if (_loadingCaps)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Row(
+                  children: [
+                    SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                    SizedBox(width: 8),
+                    Text('YAML yetenekleri okunuyor...', style: TextStyle(fontSize: 12)),
+                  ],
+                ),
+              )
+            else if (_capabilities != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    Chip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: const Icon(Icons.verified_outlined, size: 15),
+                      label: Text(_capabilities!.hasExplicitMeta
+                          ? 'YAML @cd-meta algilandi'
+                          : 'YAML girdileri otomatik algilandi'),
+                    ),
+                    if (_capabilities!.acceptsFiles)
+                      const Chip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(Icons.attach_file, size: 15),
+                        label: Text('Dosya/Gorsel Girdisi'),
+                      ),
+                    if (_capabilities!.interactive)
+                      const Chip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(Icons.touch_app, size: 15),
+                        label: Text('Etkilesimli Cok Asamali'),
+                      ),
+                  ],
+                ),
+              ),
+          ] else ...[
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _newFileCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Olusturulacak Workflow Dosyasi',
+                      hintText: 'cmd_yeni.yml',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                DropdownButton<String>(
+                  value: _scriptLang,
+                  items: const [
+                    DropdownMenuItem(value: 'python', child: Text('Python 3')),
+                    DropdownMenuItem(value: 'bash', child: Text('Bash')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _scriptLang = v);
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _scriptCtrl,
+              maxLines: 10,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+              decoration: const InputDecoration(
+                labelText: 'Komut Kodu (Protokol v3)',
+                border: OutlineInputBorder(),
+                alignLabelWithHint: true,
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          const Text('2. Calisma Modu (Desteklenmeyenler Soluktur)',
+              style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: CommandMode.values.map((m) {
+              final supported = allowedModes.contains(m);
+              return Opacity(
+                opacity: supported ? 1.0 : 0.38,
+                child: ChoiceChip(
+                  label: Text(m.displayName),
+                  selected: _mode == m,
+                  onSelected: supported
+                      ? (_) {
+                          setState(() {
+                            _mode = m;
+                            if (widget.existing == null) {
+                              _btnLabelCtrl.text = m.isCyclic ? 'Baslat' : 'Calistir';
+                            }
+                          });
+                        }
+                      : null,
+                ),
+              );
+            }).toList(),
           ),
           const SizedBox(height: 14),
           TextField(
             controller: _titleCtrl,
             decoration: const InputDecoration(
               labelText: 'Komut Paneli Basligi',
-              hintText: 'Orn: Grafikli Rapor & Tarama',
+              hintText: 'Orn: Dosya & Gorsel Inceleyici',
               border: OutlineInputBorder(),
             ),
           ),
@@ -247,28 +463,6 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
               labelText: 'Aciklama (Istege Bagli)',
               border: OutlineInputBorder(),
             ),
-          ),
-          const SizedBox(height: 16),
-          const Text('Calisma Modu ve Tus Tipi',
-              style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: CommandMode.values.map((m) {
-              return ChoiceChip(
-                label: Text(m.displayName),
-                selected: _mode == m,
-                onSelected: (_) {
-                  setState(() {
-                    _mode = m;
-                    if (widget.existing == null) {
-                      _btnLabelCtrl.text = m.isCyclic ? 'Baslat' : 'Calistir';
-                    }
-                  });
-                },
-              );
-            }).toList(),
           ),
           const SizedBox(height: 14),
           Row(
@@ -282,18 +476,16 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
                   ),
                 ),
               ),
-              if (_mode.isCyclic) ...[
-                const SizedBox(width: 10),
-                Expanded(
-                  child: TextField(
-                    controller: _stopLabelCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Durdurma Tusu Adi',
-                      border: OutlineInputBorder(),
-                    ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _stopLabelCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Durdurma Tusu Adi',
+                    border: OutlineInputBorder(),
                   ),
                 ),
-              ],
+              ),
             ],
           ),
           if (_mode.isCyclic) ...[
@@ -329,7 +521,6 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
               controller: _inputHintCtrl,
               decoration: const InputDecoration(
                 labelText: 'Girdi Kutusu Ipucu',
-                hintText: 'Orn: google.com, github.com veya bildir',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -366,113 +557,6 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
               );
             }).toList(),
           ),
-          const SizedBox(height: 20),
-          const Text('GitHub Komut Kaynagi (Hibrit)',
-              style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          SegmentedButton<int>(
-            segments: const [
-              ButtonSegment(
-                value: 0,
-                icon: Icon(Icons.cloud_done_outlined),
-                label: Text('Depodaki Workflow'),
-              ),
-              ButtonSegment(
-                value: 1,
-                icon: Icon(Icons.upload_file),
-                label: Text('Yeni Kod Yaz & Yukle'),
-              ),
-            ],
-            selected: {_sourceTab},
-            onSelectionChanged: (s) => setState(() => _sourceTab = s.first),
-          ),
-          const SizedBox(height: 12),
-          if (_sourceTab == 0) ...[
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _workflowCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Workflow Dosya Adi',
-                      hintText: 'Orn: cmd_v2_showcase.yml',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                IconButton.filledTonal(
-                  tooltip: 'Depodan Listele',
-                  onPressed: _loadingWorkflows ? null : _fetchWorkflows,
-                  icon: _loadingWorkflows
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.refresh),
-                ),
-              ],
-            ),
-            if (_remoteWorkflows.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: _remoteWorkflows.map((w) {
-                  return ActionChip(
-                    avatar: const Icon(Icons.bolt, size: 16),
-                    label: Text('${w.name} (${w.fileName})'),
-                    onPressed: () {
-                      setState(() {
-                        _workflowCtrl.text = w.fileName;
-                        if (_titleCtrl.text.trim().isEmpty) {
-                          _titleCtrl.text = w.name;
-                        }
-                      });
-                    },
-                  );
-                }).toList(),
-              ),
-            ],
-          ] else ...[
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _newFileCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Olusturulacak Workflow Dosyasi',
-                      hintText: 'cmd_yeni.yml',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                DropdownButton<String>(
-                  value: _scriptLang,
-                  items: const [
-                    DropdownMenuItem(value: 'python', child: Text('Python 3')),
-                    DropdownMenuItem(value: 'bash', child: Text('Bash')),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => _scriptLang = v);
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _scriptCtrl,
-              maxLines: 12,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-              decoration: const InputDecoration(
-                labelText: 'Komut Kodu (out_bundle/result.json + ek dosyalar)',
-                border: OutlineInputBorder(),
-                alignLabelWithHint: true,
-              ),
-            ),
-          ],
           const SizedBox(height: 40),
         ],
       ),
