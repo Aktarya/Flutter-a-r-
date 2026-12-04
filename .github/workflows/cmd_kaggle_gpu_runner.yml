@@ -116,49 +116,44 @@ jobs:
           with open("kaggle_job/kernel-metadata.json", "w") as f:
               json.dump(meta, f, indent=2)
 
-          # Private Kaggle worker uploads result zip directly back to GitHub _cmd_inbox using ephemeral GITHUB_TOKEN
-          worker_py = f'''import os, json, time, zipfile, subprocess, datetime, urllib.request
-
-t0 = time.perf_counter()
-gpu_info = subprocess.getoutput("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader")
-dt = round(time.perf_counter() - t0, 2)
-now_tr = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
-
-out = {{
-    "status": "ok",
-    "title": "Kaggle 2x T4 GPU Basarili!",
-    "summary": "Kod Kaggle GPU uzerinde calisti ve sonuc dogrudan geri aktarildi.",
-    "details": {{
-        "GPU": gpu_info.strip() or "GPU algilanamadi (Kaggle telefon dogrulamasini kontrol edin)",
-        "Kullanici Notu": {json.dumps(user_in or "(yok)")},
-        "Calisma Suresi": f"{{dt}} sn",
-        "Kaggle Slug": {json.dumps(slug)}
-    }},
-    "notify": True,
-    "notify_message": "Kaggle GPU testi tamamlandi!",
-    "timestamp": f"{{now_tr}} (TR)"
-}}
-with open("result.json", "w", encoding="utf-8") as f:
-    json.dump(out, f, ensure_ascii=False, indent=2)
-
-with zipfile.ZipFile("res.zip", "w", zipfile.ZIP_DEFLATED) as zf:
-    zf.write("result.json", "result.json")
-
-with open("res.zip", "rb") as rf:
-    zbytes = rf.read()
-
-up_url = {json.dumps(upload_base + "?name=" + cb_asset_name)}
-req = urllib.request.Request(up_url, data=zbytes, headers={{
-    "Authorization": "Bearer " + {json.dumps(gh_token)},
-    "Accept": "application/vnd.github+json",
-    "Content-Type": "application/zip",
-    "User-Agent": "KaggleWorker/1.0"
-}}, method="POST")
-with urllib.request.urlopen(req, timeout=60) as resp:
-    print("UPLOADED_RESULT_STATUS:", resp.status)
-'''
+          worker_lines = [
+              "import os, json, time, zipfile, subprocess, datetime, urllib.request",
+              "t0 = time.perf_counter()",
+              'gpu_info = subprocess.getoutput("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader")',
+              "dt = round(time.perf_counter() - t0, 2)",
+              'now_tr = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S")',
+              "out = {",
+              '    "status": "ok",',
+              '    "title": "Kaggle 2x T4 GPU Basarili!",',
+              '    "summary": "Kod Kaggle GPU uzerinde calisti ve sonuc dogrudan geri aktarildi.",',
+              '    "details": {',
+              '        "GPU": gpu_info.strip() or "GPU algilanamadi (Kaggle telefon dogrulamasini kontrol edin)",',
+              f'        "Kullanici Notu": {json.dumps(user_in or "(yok)")},',
+              '        "Calisma Suresi": f"{dt} sn",',
+              f'        "Kaggle Slug": {json.dumps(slug)}',
+              "    },",
+              '    "notify": True,',
+              '    "notify_message": "Kaggle GPU testi tamamlandi!",',
+              '    "timestamp": f"{now_tr} (TR)"',
+              "}",
+              'with open("result.json", "w", encoding="utf-8") as f:',
+              "    json.dump(out, f, ensure_ascii=False, indent=2)",
+              'with zipfile.ZipFile("res.zip", "w", zipfile.ZIP_DEFLATED) as zf:',
+              '    zf.write("result.json", "result.json")',
+              'with open("res.zip", "rb") as rf:',
+              "    zbytes = rf.read()",
+              f'up_url = {json.dumps(upload_base + "?name=" + cb_asset_name)}',
+              "req = urllib.request.Request(up_url, data=zbytes, headers={",
+              f'    "Authorization": "Bearer " + {json.dumps(gh_token)},',
+              '    "Accept": "application/vnd.github+json",',
+              '    "Content-Type": "application/zip",',
+              '    "User-Agent": "KaggleWorker/1.0"',
+              '}, method="POST")',
+              "with urllib.request.urlopen(req, timeout=60) as resp:",
+              '    print("UPLOADED_RESULT_STATUS:", resp.status)',
+          ]
           with open("kaggle_job/script.py", "w", encoding="utf-8") as f:
-              f.write(worker_py)
+              f.write("\n".join(worker_lines) + "\n")
 
           push_res = subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], capture_output=True, text=True)
           print("PUSH_OUT:", push_res.stdout, push_res.stderr, flush=True)
@@ -175,7 +170,6 @@ with urllib.request.urlopen(req, timeout=60) as resp:
                   json.dump(out, f, ensure_ascii=False, indent=2)
               raise SystemExit(0)
 
-          # Poll GitHub _cmd_inbox for the uploaded result zip (bypasses Kaggle CLI kernels.get 403 bug!)
           found_asset = None
           for i in range(90):
               time.sleep(6)
