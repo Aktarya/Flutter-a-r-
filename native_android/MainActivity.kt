@@ -14,6 +14,7 @@ import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -151,6 +152,24 @@ class MainActivity : FlutterActivity() {
                         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF_PERM)
                         }
+                    }
+                    result.success(true)
+                }
+                "syncScheduleAlarm" -> {
+                    val cmdJsonStr = call.argument<String>("commandJson") ?: ""
+                    try {
+                        if (cmdJsonStr.isNotEmpty()) {
+                            AlarmReceiver.scheduleForCommand(this, JSONObject(cmdJsonStr))
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("ALARM_ERR", e.message, null)
+                    }
+                }
+                "cancelScheduleAlarm" -> {
+                    val cmdId = call.argument<String>("commandId") ?: ""
+                    if (cmdId.isNotEmpty()) {
+                        AlarmReceiver.cancelForCommand(this, cmdId)
                     }
                     result.success(true)
                 }

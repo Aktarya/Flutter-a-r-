@@ -91,7 +91,11 @@ class _CommandCardState extends State<CommandCard> {
                       color: accent.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Icon(cmd.iconData, color: accent, size: 24),
+                    child: Icon(
+                      cmd.mode.isScheduled ? Icons.alarm : cmd.iconData,
+                      color: accent,
+                      size: 24,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -110,7 +114,10 @@ class _CommandCardState extends State<CommandCard> {
                           spacing: 6,
                           runSpacing: 4,
                           children: [
-                            _miniTag(cmd.mode.shortLabel, accent),
+                            _miniTag(
+                              cmd.mode.isScheduled ? cmd.scheduleSummary : cmd.mode.shortLabel,
+                              accent,
+                            ),
                             _miniTag(profile?.name ?? 'Profil Yok', scheme.secondary),
                             if (outputs.isNotEmpty)
                               _miniTag('${outputs.length} cikti', Colors.teal),
@@ -122,7 +129,6 @@ class _CommandCardState extends State<CommandCard> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  // Stop button available for BOTH one-shot and cyclic modes!
                   if (st.isRunning)
                     FilledButton.icon(
                       style: FilledButton.styleFrom(
@@ -133,6 +139,12 @@ class _CommandCardState extends State<CommandCard> {
                       onPressed: () => widget.engine.stopCommand(cmd.id),
                       icon: const Icon(Icons.stop_circle_outlined, size: 18),
                       label: Text(cmd.stopButtonLabel),
+                    )
+                  else if (cmd.mode.isScheduled)
+                    Switch(
+                      value: cmd.scheduleEnabled,
+                      activeColor: accent,
+                      onChanged: (val) => widget.engine.toggleSchedule(cmd, val),
                     )
                   else
                     FilledButton.icon(
@@ -233,6 +245,26 @@ class _CommandCardState extends State<CommandCard> {
                       ),
                     ],
                   ),
+                  if (cmd.mode.isScheduled) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Alarm: ${cmd.scheduleSummary} (${cmd.scheduleEnabled ? "Aktif" : "Kapali"})',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                        FilledButton.tonalIcon(
+                          onPressed: st.isRunning
+                              ? null
+                              : () => widget.engine.startCommand(cmd),
+                          icon: const Icon(Icons.play_arrow, size: 16),
+                          label: const Text('Simdi Test Et'),
+                        ),
+                      ],
+                    ),
+                  ],
                   if (cmd.mode.isCyclic) ...[
                     const SizedBox(height: 4),
                     Text(

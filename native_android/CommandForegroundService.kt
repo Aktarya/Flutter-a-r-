@@ -435,9 +435,50 @@ class CommandForegroundService : Service() {
             st.statusText = "Cikti ve dosyalar indiriliyor..."
             TaskRuntimeStore.emitState(cmdId)
 
-            val entryObj = fetchResultArtifact(base, runId, token, cycleNum, conclusion)
+            var entryObj = fetchResultArtifact(base, runId, token, cycleNum, conclusion)
             saveOutputEntryToPrefs(cmdId, entryObj)
             TaskRuntimeStore.emitOutputSaved(cmdId)
+
+            // Async Wake (Kapan-Uyan): if status == "pending" with callback_tag, poll _cmd_inbox for callback_<tag>.zip
+            val cbTag = entryObj.optString("callbackTag", "")
+            if (entryObj.optString("status") == "pending" && cbTag.isNotEmpty() && !st.stopRequested) {
+                val pollSec = entryObj.optInt("pollIntervalSec", 30).coerceIn(10, 300)
+                st.progress = 0.5
+                st.statusText = "Dis islem bekleniyor ($cbTag)..."
+                TaskRuntimeStore.emitState(cmdId)
+                updateForegroundOrStop("$title • Dis islem bekleniyor")
+
+                val expectedAsset = "callback_$cbTag.zip"
+                for (attempt in 0 until 720) {
+                    if (st.stopRequested) return
+                    Thread.sleep(pollSec * 1000L)
+                    if (st.stopRequested) return
+                    val (rCode, rBody) = ghGet("$base/releases/tags/_cmd_inbox", token)
+                    if (rCode == 200) {
+                        val assets = JSONObject(rBody).optJSONArray("assets")
+                        var foundUrl: String? = null
+                        if (assets != null) {
+                            for (ai in 0 until assets.length()) {
+                                val a = assets.getJSONObject(ai)
+                                if (a.optString("name") == expectedAsset) {
+                                    foundUrl = a.getString("browser_download_url")
+                                    break
+                                }
+                            }
+                        }
+                        if (foundUrl != null) {
+                            st.progress = 0.95
+                            st.statusText = "Dis islem sonucu indiriliyor..."
+                            TaskRuntimeStore.emitState(cmdId)
+                            val zBytes = downloadWithStripAuthRedirect(foundUrl, token)
+                            entryObj = parseZipBytesToEntry(zBytes, "cb_${cbTag}_${System.currentTimeMillis()}", cycleNum)
+                            saveOutputEntryToPrefs(cmdId, entryObj)
+                            TaskRuntimeStore.emitOutputSaved(cmdId)
+                            break
+                        }
+                    }
+                }
+            }
 
             st.progress = 1.0
             st.statusText = "Tamamlandi (${entryObj.optString("timestamp")})"
@@ -703,6 +744,11 @@ class CommandForegroundService : Service() {
                 if (nextStepRaw != null) {
                     put("nextStep", nextStepRaw)
                 }
+                val cbTag = pj.optString("callback_tag", "")
+                if (cbTag.isNotEmpty()) {
+                    put("callbackTag", cbTag)
+                    put("pollIntervalSec", pj.optInt("poll_interval_seconds", 30))
+                }
             }
             return resultObj
         }
@@ -720,6 +766,64 @@ class CommandForegroundService : Service() {
             put("attachments", attachmentsArr)
             put("downloadLinks", JSONArray())
         }
+    }
+
+    private fun parseZipBytesToEntry(zipBytes: ByteArray, entryId: String, cycleNum: Int): JSONObject {
+        val now = nowShort()
+        var parsedJson: JSONObject? = null
+        val attachmentsArr = JSONArray()
+        val flutterDocsDir = File(applicationContext.filesDir.parentFile, "app_flutter")
+        val saveDir = File(flutterDocsDir, "cmd_files/$entryId")
+
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var ze = zis.nextEntry
+            while (ze != null) {
+                if (!ze.isDirectory) {
+                    val baseName = ze.name.substringAfterLast('/')
+                    if (baseName.isNotEmpty()) {
+                        val bos = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var len = zis.read(buf)
+                        while (len > 0) {
+                            bos.write(buf, 0, len)
+                            len = zis.read(buf)
+                        }
+                        val bytes = bos.toByteArray()
+                        if (baseName == "result.json" && parsedJson == null) {
+                            try { parsedJson = JSONObject(String(bytes, Charsets.UTF_8)) } catch (_: Exception) {}
+                        } else {
+                            if (!saveDir.exists()) saveDir.mkdirs()
+                            val outFile = File(saveDir, baseName)
+                            FileOutputStream(outFile).use { it.write(bytes) }
+                            attachmentsArr.put(JSONObject().apply {
+                                put("fileName", baseName)
+                                put("localPath", outFile.absolutePath)
+                                put("sizeBytes", bytes.size)
+                            })
+                        }
+                    }
+                }
+                zis.closeEntry()
+                ze = zis.nextEntry
+            }
+        }
+        val pj = parsedJson
+        if (pj != null) {
+            return JSONObject().apply {
+                put("id", entryId)
+                put("timestamp", pj.optString("timestamp", now).ifEmpty { now })
+                put("status", pj.optString("status", "ok"))
+                put("title", pj.optString("title", "Dis Islem Tamamlandi"))
+                put("summary", pj.optString("summary", ""))
+                put("detailsText", pj.opt("details")?.toString() ?: "")
+                put("cycleNumber", cycleNum)
+                put("notifyFlag", true)
+                put("notifyMessage", pj.optString("notify_message", ""))
+                put("attachments", attachmentsArr)
+                put("downloadLinks", JSONArray())
+            }
+        }
+        return basicEntry(entryId, now, "ok", "Dis Islem Tamamlandi", "${attachmentsArr.length()} dosya alindi.", cycleNum)
     }
 
     private fun basicEntry(id: String, ts: String, status: String, title: String, summary: String, cycle: Int): JSONObject {

@@ -64,6 +64,18 @@ class NativeBridgeService {
     } catch (_) {}
   }
 
+  Future<void> syncScheduleAlarm(String commandJson) async {
+    try {
+      await _channel.invokeMethod('syncScheduleAlarm', {'commandJson': commandJson});
+    } catch (_) {}
+  }
+
+  Future<void> cancelScheduleAlarm(String commandId) async {
+    try {
+      await _channel.invokeMethod('cancelScheduleAlarm', {'commandId': commandId});
+    } catch (_) {}
+  }
+
   Future<List<PickedInputFile>> pickFiles() async {
     try {
       final raw = await _channel.invokeMethod<List<dynamic>>('pickFiles');

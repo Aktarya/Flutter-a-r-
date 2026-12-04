@@ -53,6 +53,9 @@ class CommandEngine extends ChangeNotifier {
     commands = await storage.loadCommands();
     for (final c in commands) {
       _outputs[c.id] = await storage.loadOutputs(c.id);
+      if (c.mode.isScheduled && c.scheduleEnabled) {
+        await nativeBridge.syncScheduleAlarm(jsonEncode(c.toJson()));
+      }
     }
 
     final activeMap = await nativeBridge.getActiveStates();
@@ -106,11 +109,23 @@ class CommandEngine extends ChangeNotifier {
       _outputs.putIfAbsent(item.id, () => []);
     }
     await storage.saveCommands(commands);
+    if (item.mode.isScheduled && item.scheduleEnabled) {
+      await nativeBridge.requestNotificationPermission();
+      await nativeBridge.syncScheduleAlarm(jsonEncode(item.toJson()));
+    } else {
+      await nativeBridge.cancelScheduleAlarm(item.id);
+    }
     notifyListeners();
+  }
+
+  Future<void> toggleSchedule(CommandItem cmd, bool enabled) async {
+    final updated = cmd.copyWithScheduleEnabled(enabled);
+    await upsertCommand(updated);
   }
 
   Future<void> deleteCommand(String commandId) async {
     await stopCommand(commandId);
+    await nativeBridge.cancelScheduleAlarm(commandId);
     commands.removeWhere((e) => e.id == commandId);
     final list = _outputs.remove(commandId) ?? [];
     for (final entry in list) {
@@ -189,10 +204,13 @@ class CommandEngine extends ChangeNotifier {
         : 'Arka plan servisi baslatiliyor...';
     notifyListeners();
 
+    final effectiveInput =
+        cmd.mode.isScheduled && inputText.isEmpty ? cmd.scheduleDefaultInput : inputText;
+
     await nativeBridge.startNativeTask(
       commandJson: jsonEncode(cmd.toJson()),
       profileJson: jsonEncode(profile.toJson()),
-      inputText: inputText,
+      inputText: effectiveInput,
       inputFilesJson: jsonEncode(inputFiles.map((e) => e.toJson()).toList()),
     );
   }
@@ -209,7 +227,6 @@ class CommandEngine extends ChangeNotifier {
     final ns = entry.nextStep;
     if (profile == null || ns == null) return;
 
-    // Mark step resolved in local storage so user sees their choice
     final list = List<CommandOutputEntry>.from(_outputs[cmd.id] ?? []);
     final idx = list.indexWhere((e) => e.id == entry.id);
     if (idx >= 0) {

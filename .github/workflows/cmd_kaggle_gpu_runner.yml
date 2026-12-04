@@ -1,0 +1,142 @@
+# @cd-meta {"modes":["oneShot","oneShotInput","scheduled"],"accepts_files":false,"interactive":false,"default_button":"GPU Baslat","input_hint":"Kaggle GPU test notu (istege bagli)"}
+name: Kaggle GPU (2x T4) Calistirici
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_input:
+        description: 'Kaggle GPU notu veya parametre'
+        required: false
+        default: ''
+      mode:
+        description: 'Calisma modu'
+        required: false
+        default: 'once'
+      run_tag:
+        description: 'Eslesme etiketi'
+        required: false
+        default: ''
+
+jobs:
+  execute-command:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kaggle aracini kur
+        run: pip install -q kaggle
+
+      - name: Kaggle GPU gorevini calistir ve sonucu cek
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          USER_INPUT: ${{ github.event.inputs.user_input }}
+        run: |
+          mkdir -p out_bundle kaggle_job kaggle_out
+          python3 - << 'PYEOF'
+          import os, json, time, subprocess, datetime
+
+          now_tr = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+          k_user = os.environ.get("KAGGLE_USERNAME", "").strip()
+          k_key = os.environ.get("KAGGLE_KEY", "").strip()
+          user_in = os.environ.get("USER_INPUT", "").strip()
+
+          if not k_user or not k_key:
+              out = {
+                  "status": "warning",
+                  "title": "Kaggle Token Eksik",
+                  "summary": "Kaggle GPU kullanmak icin GitHub Secrets icine KAGGLE_USERNAME ve KAGGLE_KEY eklemelisiniz.",
+                  "details": {
+                      "Adim 1": "kaggle.com -> Settings -> API -> Create New Token (kaggle.json)",
+                      "Adim 2": "GitHub Repo -> Settings -> Secrets -> Actions",
+                      "Secret 1": "KAGGLE_USERNAME (kaggle.json icindeki username)",
+                      "Secret 2": "KAGGLE_KEY (kaggle.json icindeki key)"
+                  },
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+              raise SystemExit(0)
+
+          slug = "komut-paneli-gpu-worker"
+          meta = {
+              "id": f"{k_user}/{slug}",
+              "title": "Komut Paneli GPU Worker",
+              "code_file": "script.py",
+              "language": "python",
+              "kernel_type": "script",
+              "is_private": "true",
+              "enable_gpu": "true",
+              "enable_tpu": "false",
+              "enable_internet": "true",
+              "dataset_sources": [],
+              "competition_sources": [],
+              "kernel_sources": []
+          }
+          with open("kaggle_job/kernel-metadata.json", "w") as f:
+              json.dump(meta, f, indent=2)
+
+          worker_py = f'''import json, subprocess, time, datetime
+          t0 = time.perf_counter()
+          gpu_info = subprocess.getoutput("nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader")
+          dt = round(time.perf_counter() - t0, 2)
+          out = {{
+              "status": "ok",
+              "title": "Kaggle GPU Gorevi Tamamlandi",
+              "summary": "Kaggle 2x T4 GPU uzerinde kod basariyla calisti!",
+              "details": {{
+                  "GPU": gpu_info.strip() or "GPU algilanamadi",
+                  "Kullanici Notu": {json.dumps(user_in or "(yok)")},
+                  "Sure": f"{{dt}} sn"
+              }},
+              "notify": True,
+              "notify_message": "Kaggle GPU islemi tamamlandi!",
+              "timestamp": datetime.datetime.utcnow().strftime("%H:%M:%S UTC")
+          }}
+          with open("result.json", "w", encoding="utf-8") as f:
+              json.dump(out, f, ensure_ascii=False, indent=2)
+          print(gpu_info)
+          '''
+          with open("kaggle_job/script.py", "w", encoding="utf-8") as f:
+              f.write(worker_py)
+
+          subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], check=True)
+
+          # Poll until complete
+          final_status = "unknown"
+          for _ in range(120):
+              time.sleep(10)
+              res = subprocess.run(["kaggle", "kernels", "status", f"{k_user}/{slug}"], capture_output=True, text=True)
+              txt = (res.stdout + res.stderr).lower()
+              print("KAGGLE_STATUS:", txt.strip(), flush=True)
+              if "complete" in txt:
+                  final_status = "complete"
+                  break
+              if "error" in txt or "cancel" in txt:
+                  final_status = txt.strip()
+                  break
+
+          if final_status == "complete":
+              subprocess.run(["kaggle", "kernels", "output", f"{k_user}/{slug}", "-p", "kaggle_out"], check=True)
+              for fn in os.listdir("kaggle_out"):
+                  src = os.path.join("kaggle_out", fn)
+                  if os.path.isfile(src):
+                      os.replace(src, os.path.join("out_bundle", fn))
+          else:
+              out = {
+                  "status": "error",
+                  "title": "Kaggle GPU Hatasi",
+                  "summary": f"Kaggle durumu: {final_status}",
+                  "details": {"Kernel": f"{k_user}/{slug}"},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+          PYEOF
+
+      - name: Sonucu yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-result
+          path: out_bundle/
+          retention-days: 1

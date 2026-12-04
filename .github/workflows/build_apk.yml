@@ -30,7 +30,7 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Generate Android scaffolding, inject native service and signing
+      - name: Generate Android scaffolding, inject native services and signing
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
@@ -50,11 +50,11 @@ jobs:
           cp native_android/TaskRuntimeStore.kt "$KOTLIN_DIR/TaskRuntimeStore.kt"
           cp native_android/MainActivity.kt "$KOTLIN_DIR/MainActivity.kt"
           cp native_android/CommandForegroundService.kt "$KOTLIN_DIR/CommandForegroundService.kt"
+          cp native_android/AlarmReceiver.kt "$KOTLIN_DIR/AlarmReceiver.kt"
 
           python3 - << 'PYEOF'
           import os, base64
 
-          # 1) Optional permanent keystore signing if ANDROID_KEYSTORE_B64 secret is set
           ks_b64 = os.environ.get("ANDROID_KEYSTORE_B64", "").strip()
           if ks_b64:
               with open("android/app/release.jks", "wb") as f:
@@ -124,7 +124,6 @@ jobs:
                       f.write(txt)
                   print("Patched build.gradle for permanent release signing.")
 
-          # 2) Patch AndroidManifest.xml
           p = "android/app/src/main/AndroidManifest.xml"
           with open(p, "r", encoding="utf-8") as f:
               txt = f.read()
@@ -135,6 +134,7 @@ jobs:
               '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>',
               '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>',
               '<uses-permission android:name="android.permission.WAKE_LOCK"/>',
+              '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>',
           ]
           inject_perms = "\n    ".join([pm for pm in perms if pm not in txt])
           if inject_perms:
@@ -146,7 +146,14 @@ jobs:
               '        <service\n'
               '            android:name=".CommandForegroundService"\n'
               '            android:exported="false"\n'
-              '            android:foregroundServiceType="dataSync" />'
+              '            android:foregroundServiceType="dataSync" />\n'
+              '        <receiver\n'
+              '            android:name=".AlarmReceiver"\n'
+              '            android:exported="false">\n'
+              '            <intent-filter>\n'
+              '                <action android:name="android.intent.action.BOOT_COMPLETED" />\n'
+              '            </intent-filter>\n'
+              '        </receiver>'
           )
           if "CommandForegroundService" not in txt:
               txt = txt.replace("</application>", f"{svc_tag}\n    </application>", 1)

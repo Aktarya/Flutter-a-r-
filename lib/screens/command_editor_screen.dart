@@ -25,6 +25,12 @@ class _CommandEditorScreenState extends State<CommandEditorScreen> {
   late int _colorValue;
   late String _iconKey;
 
+  // Schedule fields
+  late bool _scheduleEnabled;
+  late TimeOfDay _scheduleTime;
+  late Set<int> _scheduleWeekdays;
+  final _schedInputCtrl = TextEditingController();
+
   final _titleCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
   final _workflowCtrl = TextEditingController();
@@ -74,6 +80,14 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
     _colorValue = ex?.colorValue ?? CommandItem.availableColors.first;
     _iconKey = ex?.iconKey ?? 'terminal';
 
+    _scheduleEnabled = ex?.scheduleEnabled ?? true;
+    _scheduleTime = TimeOfDay(
+      hour: ex?.scheduleHour ?? 7,
+      minute: ex?.scheduleMinute ?? 0,
+    );
+    _scheduleWeekdays = Set<int>.from(ex?.scheduleWeekdays ?? [1]);
+    _schedInputCtrl.text = ex?.scheduleDefaultInput ?? '';
+
     _titleCtrl.text = ex?.title ?? '';
     _descCtrl.text = ex?.description ?? '';
     _workflowCtrl.text = ex?.workflowFile ?? '';
@@ -121,11 +135,23 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
     setState(() => _loadingCaps = true);
     try {
       final caps = await widget.githubService.fetchWorkflowCapabilities(profile, fileName);
+      // Scheduled mode works with any workflow that supports oneShot or scheduled
+      final augmentedModes = Set<CommandMode>.from(caps.supportedModes);
+      if (augmentedModes.contains(CommandMode.oneShot)) {
+        augmentedModes.add(CommandMode.scheduled);
+      }
       if (mounted) {
         setState(() {
-          _capabilities = caps;
-          if (!caps.supportedModes.contains(_mode) && caps.supportedModes.isNotEmpty) {
-            _mode = caps.supportedModes.first;
+          _capabilities = WorkflowCapabilities(
+            supportedModes: augmentedModes,
+            acceptsFiles: caps.acceptsFiles,
+            interactive: caps.interactive,
+            hasExplicitMeta: caps.hasExplicitMeta,
+            defaultButton: caps.defaultButton,
+            inputHint: caps.inputHint,
+          );
+          if (!augmentedModes.contains(_mode) && augmentedModes.isNotEmpty) {
+            _mode = augmentedModes.first;
           }
           if (widget.existing == null) {
             if (caps.defaultButton != null && caps.defaultButton!.isNotEmpty) {
@@ -140,6 +166,20 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
     } catch (_) {
     } finally {
       if (mounted) setState(() => _loadingCaps = false);
+    }
+  }
+
+  Future<void> _pickScheduleTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _scheduleTime,
+      builder: (ctx, child) => MediaQuery(
+        data: MediaQuery.of(ctx).copyWith(alwaysUse24HourFormat: true),
+        child: child!,
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() => _scheduleTime = picked);
     }
   }
 
@@ -200,6 +240,8 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
       return;
     }
 
+    final sortedDays = _scheduleWeekdays.isEmpty ? [1] : (_scheduleWeekdays.toList()..sort());
+
     final item = CommandItem(
       id: widget.existing?.id ?? DateTime.now().millisecondsSinceEpoch.toString(),
       title: _titleCtrl.text.trim(),
@@ -218,6 +260,11 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
       cycleIntervalSeconds: int.tryParse(_intervalCtrl.text.trim()) ?? 15,
       colorValue: _colorValue,
       iconKey: _iconKey,
+      scheduleEnabled: _mode.isScheduled ? _scheduleEnabled : false,
+      scheduleHour: _scheduleTime.hour,
+      scheduleMinute: _scheduleTime.minute,
+      scheduleWeekdays: sortedDays,
+      scheduleDefaultInput: _schedInputCtrl.text.trim(),
     );
 
     if (mounted) Navigator.pop(context, item);
@@ -228,6 +275,9 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
     final allowedModes = _sourceTab == 1
         ? CommandMode.values.toSet()
         : (_capabilities?.supportedModes ?? CommandMode.values.toSet());
+    const dayLabels = {1: 'Pzt', 2: 'Sal', 3: 'Car', 4: 'Per', 5: 'Cum', 6: 'Cmt', 7: 'Paz'};
+    final hh = _scheduleTime.hour.toString().padLeft(2, '0');
+    final mm = _scheduleTime.minute.toString().padLeft(2, '0');
 
     return Scaffold(
       appBar: AppBar(
@@ -299,7 +349,7 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
                     controller: _workflowCtrl,
                     decoration: const InputDecoration(
                       labelText: 'Workflow Dosya Adi',
-                      hintText: 'Orn: cmd_v3_interactive_studio.yml',
+                      hintText: 'Orn: cmd_kaggle_gpu_runner.yml',
                       border: OutlineInputBorder(),
                     ),
                     onSubmitted: (v) => _inspectWorkflow(v.trim()),
@@ -447,12 +497,83 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
               );
             }).toList(),
           ),
+          if (_mode.isScheduled) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('Takvimsel Alarm Ayari',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
+                      Switch(
+                        value: _scheduleEnabled,
+                        onChanged: (v) => setState(() => _scheduleEnabled = v),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: _pickScheduleTime,
+                        icon: const Icon(Icons.access_time),
+                        label: Text('Saat: $hh:$mm'),
+                      ),
+                      const SizedBox(width: 10),
+                      TextButton(
+                        onPressed: () => setState(() => _scheduleWeekdays = {1, 2, 3, 4, 5, 6, 7}),
+                        child: const Text('Her Gun'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: dayLabels.entries.map((e) {
+                      final sel = _scheduleWeekdays.contains(e.key);
+                      return FilterChip(
+                        label: Text(e.value),
+                        selected: sel,
+                        onSelected: (v) {
+                          setState(() {
+                            if (v) {
+                              _scheduleWeekdays.add(e.key);
+                            } else if (_scheduleWeekdays.length > 1) {
+                              _scheduleWeekdays.remove(e.key);
+                            }
+                          });
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _schedInputCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Alarm Calinca Gonderilecek Sabit Girdi (Opsiyonel)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 14),
           TextField(
             controller: _titleCtrl,
             decoration: const InputDecoration(
               labelText: 'Komut Paneli Basligi',
-              hintText: 'Orn: Dosya & Gorsel Inceleyici',
+              hintText: 'Orn: Pazartesi Sabah Raporu',
               border: OutlineInputBorder(),
             ),
           ),

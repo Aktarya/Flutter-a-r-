@@ -6,12 +6,15 @@ enum CommandMode {
   oneShotInput,
   cyclicInput,
   complexInput,
-  complexCyclic;
+  complexCyclic,
+  scheduled;
 
   bool get isCyclic =>
       this == CommandMode.cyclic ||
       this == CommandMode.cyclicInput ||
       this == CommandMode.complexCyclic;
+
+  bool get isScheduled => this == CommandMode.scheduled;
 
   bool get requiresInput =>
       this == CommandMode.oneShotInput ||
@@ -36,6 +39,8 @@ enum CommandMode {
         return 'Karmasik Girdili (Dosya + Metin)';
       case CommandMode.complexCyclic:
         return 'Karmasik Dongusel (Dosya + Metin)';
+      case CommandMode.scheduled:
+        return 'Takvimsel (Alarm Modu)';
     }
   }
 
@@ -53,6 +58,8 @@ enum CommandMode {
         return 'Dosyali';
       case CommandMode.complexCyclic:
         return 'Dosyali Dongu';
+      case CommandMode.scheduled:
+        return 'Takvimsel';
     }
   }
 
@@ -89,6 +96,7 @@ class WorkflowCapabilities {
           CommandMode.cyclic,
           CommandMode.oneShotInput,
           CommandMode.cyclicInput,
+          CommandMode.scheduled,
         },
       );
 }
@@ -120,7 +128,7 @@ class PickedInputFile {
 class InteractiveButton {
   final String label;
   final String value;
-  final String style; // primary, secondary, danger
+  final String style;
 
   const InteractiveButton({
     required this.label,
@@ -277,6 +285,12 @@ class CommandItem {
   final int cycleIntervalSeconds;
   final int colorValue;
   final String iconKey;
+  // Scheduled (Alarm) mode fields
+  final bool scheduleEnabled;
+  final int scheduleHour;
+  final int scheduleMinute;
+  final List<int> scheduleWeekdays; // 1=Pzt .. 7=Paz
+  final String scheduleDefaultInput;
 
   const CommandItem({
     required this.id,
@@ -292,7 +306,42 @@ class CommandItem {
     this.cycleIntervalSeconds = 15,
     this.colorValue = 0xFF3F51B5,
     this.iconKey = 'terminal',
+    this.scheduleEnabled = false,
+    this.scheduleHour = 7,
+    this.scheduleMinute = 0,
+    this.scheduleWeekdays = const [1],
+    this.scheduleDefaultInput = '',
   });
+
+  CommandItem copyWithScheduleEnabled(bool enabled) => CommandItem(
+        id: id,
+        title: title,
+        description: description,
+        profileId: profileId,
+        workflowFile: workflowFile,
+        mode: mode,
+        cyclicNotificationPolicy: cyclicNotificationPolicy,
+        buttonLabel: buttonLabel,
+        stopButtonLabel: stopButtonLabel,
+        inputHint: inputHint,
+        cycleIntervalSeconds: cycleIntervalSeconds,
+        colorValue: colorValue,
+        iconKey: iconKey,
+        scheduleEnabled: enabled,
+        scheduleHour: scheduleHour,
+        scheduleMinute: scheduleMinute,
+        scheduleWeekdays: scheduleWeekdays,
+        scheduleDefaultInput: scheduleDefaultInput,
+      );
+
+  String get scheduleSummary {
+    const names = {1: 'Pzt', 2: 'Sal', 3: 'Car', 4: 'Per', 5: 'Cum', 6: 'Cmt', 7: 'Paz'};
+    final hh = scheduleHour.toString().padLeft(2, '0');
+    final mm = scheduleMinute.toString().padLeft(2, '0');
+    if (scheduleWeekdays.length == 7) return 'Her gun $hh:$mm';
+    final dayStr = scheduleWeekdays.map((d) => names[d] ?? '').where((s) => s.isNotEmpty).join(', ');
+    return '$dayStr • $hh:$mm';
+  }
 
   Color get color => Color(colorValue);
   IconData get iconData => iconForKey(iconKey);
@@ -313,6 +362,8 @@ class CommandItem {
         return Icons.public;
       case 'shield':
         return Icons.security;
+      case 'alarm':
+        return Icons.alarm;
       case 'terminal':
       default:
         return Icons.terminal;
@@ -328,6 +379,7 @@ class CommandItem {
     'code',
     'globe',
     'shield',
+    'alarm',
   ];
 
   static const List<int> availableColors = [
@@ -355,6 +407,11 @@ class CommandItem {
         'cycleIntervalSeconds': cycleIntervalSeconds,
         'colorValue': colorValue,
         'iconKey': iconKey,
+        'scheduleEnabled': scheduleEnabled,
+        'scheduleHour': scheduleHour,
+        'scheduleMinute': scheduleMinute,
+        'scheduleWeekdays': scheduleWeekdays,
+        'scheduleDefaultInput': scheduleDefaultInput,
       };
 
   factory CommandItem.fromJson(Map<String, dynamic> json) => CommandItem(
@@ -373,6 +430,13 @@ class CommandItem {
         cycleIntervalSeconds: (json['cycleIntervalSeconds'] as num?)?.toInt() ?? 15,
         colorValue: (json['colorValue'] as num?)?.toInt() ?? 0xFF3F51B5,
         iconKey: json['iconKey'] as String? ?? 'terminal',
+        scheduleEnabled: json['scheduleEnabled'] == true,
+        scheduleHour: (json['scheduleHour'] as num?)?.toInt() ?? 7,
+        scheduleMinute: (json['scheduleMinute'] as num?)?.toInt() ?? 0,
+        scheduleWeekdays: (json['scheduleWeekdays'] as List<dynamic>? ?? [1])
+            .map((e) => (e as num).toInt())
+            .toList(),
+        scheduleDefaultInput: json['scheduleDefaultInput'] as String? ?? '',
       );
 }
 
