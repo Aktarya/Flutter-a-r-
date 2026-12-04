@@ -61,17 +61,18 @@ jobs:
                   json.dump(out, f, ensure_ascii=False, indent=2)
               raise SystemExit(0)
 
-          slug = "komut-paneli-gpu-worker"
+          ts_tag = str(int(time.time()))[-6:]
+          slug = f"komut-paneli-gpu-{ts_tag}"
           meta = {
               "id": f"{k_user}/{slug}",
-              "title": "Komut Paneli GPU Worker",
+              "title": f"Komut Paneli GPU {ts_tag}",
               "code_file": "script.py",
               "language": "python",
               "kernel_type": "script",
-              "is_private": "true",
-              "enable_gpu": "true",
-              "enable_tpu": "false",
-              "enable_internet": "true",
+              "is_private": False,
+              "enable_gpu": True,
+              "enable_tpu": False,
+              "enable_internet": True,
               "dataset_sources": [],
               "competition_sources": [],
               "kernel_sources": []
@@ -86,9 +87,9 @@ jobs:
           out = {{
               "status": "ok",
               "title": "Kaggle GPU Gorevi Tamamlandi",
-              "summary": "Kaggle 2x T4 GPU uzerinde kod basariyla calisti!",
+              "summary": "Kaggle GPU uzerinde kod basariyla calisti!",
               "details": {{
-                  "GPU": gpu_info.strip() or "GPU algilanamadi",
+                  "GPU": gpu_info.strip() or "GPU algilanamadi (Kaggle telefon dogrulamasini kontrol edin)",
                   "Kullanici Notu": {json.dumps(user_in or "(yok)")},
                   "Sure": f"{{dt}} sn"
               }},
@@ -110,7 +111,7 @@ jobs:
                   "status": "error",
                   "title": "Kaggle Push Hatasi",
                   "summary": (push_res.stderr or push_res.stdout).strip()[:300],
-                  "details": {"Kullanici": k_user},
+                  "details": {"Kullanici": k_user, "Slug": slug},
                   "notify": True,
                   "timestamp": f"{now_tr} (TR)"
               }
@@ -119,30 +120,43 @@ jobs:
               raise SystemExit(0)
 
           final_status = "unknown"
-          for _ in range(120):
-              time.sleep(10)
+          for _ in range(90):
+              time.sleep(8)
               res = subprocess.run(["kaggle", "kernels", "status", f"{k_user}/{slug}"], capture_output=True, text=True)
-              txt = (res.stdout + res.stderr).lower()
-              print("KAGGLE_STATUS:", txt.strip(), flush=True)
-              if "complete" in txt:
+              txt = (res.stdout + res.stderr).strip()
+              low = txt.lower()
+              print("KAGGLE_STATUS:", txt, flush=True)
+              if "complete" in low:
                   final_status = "complete"
                   break
-              if "error" in txt or "cancel" in txt:
-                  final_status = txt.strip()
+              if any(w in low for w in ("error", "cancel", "denied", "403", "404")):
+                  final_status = txt[:300]
                   break
 
           if final_status == "complete":
-              subprocess.run(["kaggle", "kernels", "output", f"{k_user}/{slug}", "-p", "kaggle_out"], check=True)
+              out_res = subprocess.run(["kaggle", "kernels", "output", f"{k_user}/{slug}", "-p", "kaggle_out"], capture_output=True, text=True)
+              print("OUTPUT_RES:", out_res.stdout, out_res.stderr, flush=True)
               for fn in os.listdir("kaggle_out"):
                   src = os.path.join("kaggle_out", fn)
                   if os.path.isfile(src):
                       os.replace(src, os.path.join("out_bundle", fn))
+              if not os.path.exists("out_bundle/result.json"):
+                  out = {
+                      "status": "warning",
+                      "title": "Kaggle Tamamlandi (Cikti Bos)",
+                      "summary": "Kernel bitti ancak result.json olusmadi.",
+                      "details": {"Dosyalar": ", ".join(os.listdir("out_bundle")) or "yok"},
+                      "notify": True,
+                      "timestamp": f"{now_tr} (TR)"
+                  }
+                  with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                      json.dump(out, f, ensure_ascii=False, indent=2)
           else:
               out = {
                   "status": "error",
                   "title": "Kaggle GPU Hatasi",
                   "summary": f"Kaggle durumu: {final_status}",
-                  "details": {"Kernel": f"{k_user}/{slug}"},
+                  "details": {"Kernel": f"https://www.kaggle.com/code/{k_user}/{slug}"},
                   "notify": True,
                   "timestamp": f"{now_tr} (TR)"
               }
