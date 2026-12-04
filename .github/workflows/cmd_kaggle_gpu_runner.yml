@@ -22,33 +22,37 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Kaggle aracini kur
-        run: pip install -q kaggle
+        run: pip install -q --upgrade kaggle
 
       - name: Kaggle GPU gorevini calistir ve sonucu cek
         env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
           USER_INPUT: ${{ github.event.inputs.user_input }}
         run: |
-          mkdir -p out_bundle kaggle_job kaggle_out
+          mkdir -p out_bundle kaggle_job kaggle_out ~/.kaggle
+          if [ -n "$KAGGLE_API_TOKEN" ]; then
+            printf "%s" "$KAGGLE_API_TOKEN" > ~/.kaggle/access_token
+            chmod 600 ~/.kaggle/access_token
+          fi
           python3 - << 'PYEOF'
           import os, json, time, subprocess, datetime
 
           now_tr = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
           k_user = os.environ.get("KAGGLE_USERNAME", "").strip()
+          k_tok = os.environ.get("KAGGLE_API_TOKEN", "").strip()
           k_key = os.environ.get("KAGGLE_KEY", "").strip()
           user_in = os.environ.get("USER_INPUT", "").strip()
 
-          if not k_user or not k_key:
+          if not k_user or (not k_tok and not k_key):
               out = {
                   "status": "warning",
-                  "title": "Kaggle Token Eksik",
-                  "summary": "Kaggle GPU kullanmak icin GitHub Secrets icine KAGGLE_USERNAME ve KAGGLE_KEY eklemelisiniz.",
+                  "title": "Kaggle Bilgileri Eksik",
+                  "summary": "GitHub Secrets icine KAGGLE_API_TOKEN ve KAGGLE_USERNAME eklemelisiniz.",
                   "details": {
-                      "Adim 1": "kaggle.com -> Settings -> API -> Create New Token (kaggle.json)",
-                      "Adim 2": "GitHub Repo -> Settings -> Secrets -> Actions",
-                      "Secret 1": "KAGGLE_USERNAME (kaggle.json icindeki username)",
-                      "Secret 2": "KAGGLE_KEY (kaggle.json icindeki key)"
+                      "Secret 1": "KAGGLE_API_TOKEN (KGAT_... ile baslayan anahtar)",
+                      "Secret 2": "KAGGLE_USERNAME (kaggle.com/<kullanici_adi>)"
                   },
                   "notify": True,
                   "timestamp": f"{now_tr} (TR)"
@@ -99,9 +103,21 @@ jobs:
           with open("kaggle_job/script.py", "w", encoding="utf-8") as f:
               f.write(worker_py)
 
-          subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], check=True)
+          push_res = subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], capture_output=True, text=True)
+          print("PUSH_OUT:", push_res.stdout, push_res.stderr, flush=True)
+          if push_res.returncode != 0:
+              out = {
+                  "status": "error",
+                  "title": "Kaggle Push Hatasi",
+                  "summary": (push_res.stderr or push_res.stdout).strip()[:300],
+                  "details": {"Kullanici": k_user},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+              raise SystemExit(0)
 
-          # Poll until complete
           final_status = "unknown"
           for _ in range(120):
               time.sleep(10)
