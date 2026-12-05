@@ -472,18 +472,18 @@ class CommandForegroundService : Service() {
             st.statusText = "Cikti ve dosyalar indiriliyor..."
             TaskRuntimeStore.emitState(cmdId)
 
-            var entryObj: JSONObject? = null
+            var fetchedEntry: JSONObject? = null
             for (retry in 0 until 60) {
                 if (st.stopRequested) return
                 try {
-                    entryObj = fetchResultArtifact(base, runId, token, cycleNum, conclusion)
+                    fetchedEntry = fetchResultArtifact(base, runId, token, cycleNum, conclusion)
                     break
                 } catch (netErr: IOException) {
                     if (!waitForNetwork(cmdId, title, st, "Cikti indirmek icin internet bekleniyor...")) return
                     Thread.sleep(4000)
                 }
             }
-            if (entryObj == null) throw Exception("Cikti indirilemedi (ag zaman asimi)")
+            var entryObj: JSONObject = fetchedEntry ?: throw Exception("Cikti indirilemedi (ag zaman asimi)")
             saveOutputEntryToPrefs(cmdId, entryObj)
             TaskRuntimeStore.emitOutputSaved(cmdId)
 
