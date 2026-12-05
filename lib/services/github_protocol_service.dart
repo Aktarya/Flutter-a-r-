@@ -51,7 +51,7 @@ class GitHubProtocolService {
         .toList();
   }
 
-  /// Reads the workflow YAML from GitHub and parses `# @cd-meta {...}` capabilities.
+  /// Reads `# @cd-meta` supporting simplified `"inputs":["none","text","complex"]` as well as legacy `"modes":[...]`.
   Future<WorkflowCapabilities> fetchWorkflowCapabilities(
     RepoProfile profile,
     String workflowFile,
@@ -73,22 +73,48 @@ class GitHubProtocolService {
     final encoded = (data['content'] as String? ?? '').replaceAll('\n', '');
     final yamlText = utf8.decode(base64Decode(encoded));
 
-    // 1. Check explicit `# @cd-meta {...}` header
     for (final line in yamlText.split('\n').take(15)) {
       final trimmed = line.trim();
       if (trimmed.startsWith('# @cd-meta')) {
         final jsonPart = trimmed.substring('# @cd-meta'.length).trim();
         try {
           final meta = jsonDecode(jsonPart) as Map<String, dynamic>;
-          final rawModes = meta['modes'] as List<dynamic>? ?? [];
-          final parsedModes = rawModes
-              .map((m) => CommandMode.fromString(m.toString()))
-              .toSet();
+          final parsedModes = <CommandMode>{};
+
+          // Simplified v2.2 format: "inputs": ["none", "text", "complex"]
+          final rawInputs = meta['inputs'] as List<dynamic>?;
+          if (rawInputs != null && rawInputs.isNotEmpty) {
+            final inSet = rawInputs.map((e) => e.toString().toLowerCase()).toSet();
+            if (inSet.contains('none')) {
+              parsedModes.addAll([CommandMode.oneShot, CommandMode.cyclic, CommandMode.scheduled]);
+            }
+            if (inSet.contains('text')) {
+              parsedModes.addAll([CommandMode.oneShotInput, CommandMode.cyclicInput, CommandMode.scheduled]);
+            }
+            if (inSet.contains('complex')) {
+              parsedModes.addAll([CommandMode.complexInput, CommandMode.complexCyclic]);
+            }
+          } else {
+            // Backward compatibility with legacy "modes": [...]
+            final rawModes = meta['modes'] as List<dynamic>? ?? [];
+            for (final m in rawModes) {
+              final cm = CommandMode.fromString(m.toString());
+              parsedModes.add(cm);
+              if (cm == CommandMode.oneShot) {
+                parsedModes.addAll([CommandMode.cyclic, CommandMode.scheduled]);
+              } else if (cm == CommandMode.oneShotInput) {
+                parsedModes.addAll([CommandMode.cyclicInput, CommandMode.scheduled]);
+              } else if (cm == CommandMode.complexInput) {
+                parsedModes.add(CommandMode.complexCyclic);
+              }
+            }
+          }
+
           return WorkflowCapabilities(
             supportedModes: parsedModes.isEmpty
                 ? WorkflowCapabilities.allStandard().supportedModes
                 : parsedModes,
-            acceptsFiles: meta['accepts_files'] == true,
+            acceptsFiles: parsedModes.contains(CommandMode.complexInput) || meta['accepts_files'] == true,
             interactive: meta['interactive'] == true,
             hasExplicitMeta: true,
             defaultButton: meta['default_button'] as String?,
@@ -98,18 +124,15 @@ class GitHubProtocolService {
       }
     }
 
-    // 2. Fallback heuristic for older YAML files without @cd-meta
     final supportsFiles = yamlText.contains('input_files_json');
     final supportsInput = yamlText.contains('user_input');
     final supportsInteractive = yamlText.contains('session_id');
-    final modes = <CommandMode>{CommandMode.oneShot, CommandMode.cyclic};
+    final modes = <CommandMode>{CommandMode.oneShot, CommandMode.cyclic, CommandMode.scheduled};
     if (supportsInput) {
-      modes.add(CommandMode.oneShotInput);
-      modes.add(CommandMode.cyclicInput);
+      modes.addAll([CommandMode.oneShotInput, CommandMode.cyclicInput]);
     }
     if (supportsFiles) {
-      modes.add(CommandMode.complexInput);
-      modes.add(CommandMode.complexCyclic);
+      modes.addAll([CommandMode.complexInput, CommandMode.complexCyclic]);
     }
     return WorkflowCapabilities(
       supportedModes: modes,
@@ -209,7 +232,7 @@ $indentedScript
           mkdir -p out_bundle
 $indentedScript''';
 
-    return '''# @cd-meta {"modes":["oneShot","cyclic","oneShotInput","cyclicInput","complexInput","complexCyclic"],"accepts_files":true,"interactive":true}
+    return '''# @cd-meta {"inputs":["none","text","complex"],"interactive":true}
 name: $displayName
 
 on:

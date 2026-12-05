@@ -4,12 +4,16 @@ import '../services/github_protocol_service.dart';
 
 class CommandEditorScreen extends StatefulWidget {
   final List<RepoProfile> profiles;
+  final List<CommandFolder> folders;
+  final String initialFolderId;
   final CommandItem? existing;
   final GitHubProtocolService githubService;
 
   const CommandEditorScreen({
     super.key,
     required this.profiles,
+    this.folders = const [],
+    this.initialFolderId = '',
     required this.githubService,
     this.existing,
   });
@@ -20,12 +24,12 @@ class CommandEditorScreen extends StatefulWidget {
 
 class _CommandEditorScreenState extends State<CommandEditorScreen> {
   late String _selectedProfileId;
+  late String _selectedFolderId;
   late CommandMode _mode;
   late CyclicNotificationPolicy _notifPolicy;
   late int _colorValue;
   late String _iconKey;
 
-  // Schedule fields
   late bool _scheduleEnabled;
   late TimeOfDay _scheduleTime;
   late Set<int> _scheduleWeekdays;
@@ -75,6 +79,11 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
     final ex = widget.existing;
     _selectedProfileId = ex?.profileId ??
         (widget.profiles.isNotEmpty ? widget.profiles.first.id : '');
+    _selectedFolderId = ex?.folderId ?? widget.initialFolderId;
+    if (_selectedFolderId.isNotEmpty &&
+        !widget.folders.any((f) => f.id == _selectedFolderId)) {
+      _selectedFolderId = '';
+    }
     _mode = ex?.mode ?? CommandMode.oneShot;
     _notifPolicy = ex?.cyclicNotificationPolicy ?? CyclicNotificationPolicy.everyCycle;
     _colorValue = ex?.colorValue ?? CommandItem.availableColors.first;
@@ -135,23 +144,11 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
     setState(() => _loadingCaps = true);
     try {
       final caps = await widget.githubService.fetchWorkflowCapabilities(profile, fileName);
-      // Scheduled mode works with any workflow that supports oneShot or scheduled
-      final augmentedModes = Set<CommandMode>.from(caps.supportedModes);
-      if (augmentedModes.contains(CommandMode.oneShot)) {
-        augmentedModes.add(CommandMode.scheduled);
-      }
       if (mounted) {
         setState(() {
-          _capabilities = WorkflowCapabilities(
-            supportedModes: augmentedModes,
-            acceptsFiles: caps.acceptsFiles,
-            interactive: caps.interactive,
-            hasExplicitMeta: caps.hasExplicitMeta,
-            defaultButton: caps.defaultButton,
-            inputHint: caps.inputHint,
-          );
-          if (!augmentedModes.contains(_mode) && augmentedModes.isNotEmpty) {
-            _mode = augmentedModes.first;
+          _capabilities = caps;
+          if (!caps.supportedModes.contains(_mode) && caps.supportedModes.isNotEmpty) {
+            _mode = caps.supportedModes.first;
           }
           if (widget.existing == null) {
             if (caps.defaultButton != null && caps.defaultButton!.isNotEmpty) {
@@ -260,6 +257,7 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
       cycleIntervalSeconds: int.tryParse(_intervalCtrl.text.trim()) ?? 15,
       colorValue: _colorValue,
       iconKey: _iconKey,
+      folderId: _selectedFolderId,
       scheduleEnabled: _mode.isScheduled ? _scheduleEnabled : false,
       scheduleHour: _scheduleTime.hour,
       scheduleMinute: _scheduleTime.minute,
@@ -318,6 +316,30 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
                 _capabilities = null;
               });
               _fetchWorkflows();
+            },
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            value: _selectedFolderId,
+            decoration: const InputDecoration(
+              labelText: 'Klasor / Grup',
+              border: OutlineInputBorder(),
+            ),
+            items: [
+              const DropdownMenuItem(value: '', child: Text('Klasorsuz')),
+              ...widget.folders.map((f) => DropdownMenuItem(
+                    value: f.id,
+                    child: Row(
+                      children: [
+                        Icon(Icons.folder, size: 16, color: f.color),
+                        const SizedBox(width: 8),
+                        Text(f.name),
+                      ],
+                    ),
+                  )),
+            ],
+            onChanged: (val) {
+              if (val != null) setState(() => _selectedFolderId = val);
             },
           ),
           const SizedBox(height: 16),
@@ -398,7 +420,7 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
                   children: [
                     SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
                     SizedBox(width: 8),
-                    Text('YAML yetenekleri okunuyor...', style: TextStyle(fontSize: 12)),
+                    Text('YAML girdi yetenekleri okunuyor...', style: TextStyle(fontSize: 12)),
                   ],
                 ),
               )
@@ -413,8 +435,8 @@ with open("out_bundle/result.json", "w", encoding="utf-8") as f:
                       visualDensity: VisualDensity.compact,
                       avatar: const Icon(Icons.verified_outlined, size: 15),
                       label: Text(_capabilities!.hasExplicitMeta
-                          ? 'YAML @cd-meta algilandi'
-                          : 'YAML girdileri otomatik algilandi'),
+                          ? 'YAML girdi yetenekleri algilandi'
+                          : 'YAML otomatik algilandi'),
                     ),
                     if (_capabilities!.acceptsFiles)
                       const Chip(

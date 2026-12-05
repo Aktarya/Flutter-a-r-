@@ -7,6 +7,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import java.io.IOException
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -101,6 +104,33 @@ class CommandForegroundService : Service() {
     override fun onDestroy() {
         releaseWakeLock()
         super.onDestroy()
+    }
+
+    private fun isNetworkAvailable(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val net = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(net) ?: return false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            } else {
+                @Suppress("DEPRECATION")
+                cm.activeNetworkInfo?.isConnected == true
+            }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun waitForNetwork(cmdId: String, title: String, st: TaskLiveState, reason: String = "Internet bekleniyor..."): Boolean {
+        if (isNetworkAvailable()) return true
+        st.statusText = reason
+        TaskRuntimeStore.emitState(cmdId)
+        updateForegroundOrStop("$title • Internet bekleniyor")
+        while (!st.stopRequested && !isNetworkAvailable()) {
+            Thread.sleep(5000)
+        }
+        return !st.stopRequested
     }
 
     private fun acquireWakeLock() {
@@ -372,6 +402,7 @@ class CommandForegroundService : Service() {
     ) {
         val base = "https://api.github.com/repos/$owner/$repo"
         try {
+            if (!waitForNetwork(cmdId, title, st, "Internet bekleniyor (emir hazir)...")) return
             val uploadedFilesJson = uploadInputFilesToInbox(base, branch, token, inputFiles, cmdId, st)
 
             val startedMs = System.currentTimeMillis()
@@ -417,16 +448,22 @@ class CommandForegroundService : Service() {
             st.activeRunId = runId
 
             var conclusion: String? = null
-            for (i in 0 until 120) {
+            for (i in 0 until 240) {
                 if (st.stopRequested) return
-                val (status, concl, prog, stepName) = getRunProgress(base, runId, token)
-                conclusion = concl
-                st.progress = prog
-                st.statusText = if (isCyclic) "Tur #$cycleNum • $stepName" else stepName
-                TaskRuntimeStore.emitState(cmdId)
-                val pct = (prog * 100).toInt()
-                updateForegroundOrStop("$title (%$pct)")
-                if (status == "completed") break
+                try {
+                    val (status, concl, prog, stepName) = getRunProgress(base, runId, token)
+                    conclusion = concl
+                    st.progress = prog
+                    st.statusText = if (isCyclic) "Tur #$cycleNum • $stepName" else stepName
+                    TaskRuntimeStore.emitState(cmdId)
+                    val pct = (prog * 100).toInt()
+                    updateForegroundOrStop("$title (%$pct)")
+                    if (status == "completed") break
+                } catch (netErr: IOException) {
+                    if (!waitForNetwork(cmdId, title, st, "Baglanti koptu, internet bekleniyor (cikti GitHub'da guvende)...")) return
+                    Thread.sleep(3000)
+                    continue
+                }
                 Thread.sleep(3000)
             }
             if (st.stopRequested) return
@@ -435,7 +472,18 @@ class CommandForegroundService : Service() {
             st.statusText = "Cikti ve dosyalar indiriliyor..."
             TaskRuntimeStore.emitState(cmdId)
 
-            var entryObj = fetchResultArtifact(base, runId, token, cycleNum, conclusion)
+            var entryObj: JSONObject? = null
+            for (retry in 0 until 60) {
+                if (st.stopRequested) return
+                try {
+                    entryObj = fetchResultArtifact(base, runId, token, cycleNum, conclusion)
+                    break
+                } catch (netErr: IOException) {
+                    if (!waitForNetwork(cmdId, title, st, "Cikti indirmek icin internet bekleniyor...")) return
+                    Thread.sleep(4000)
+                }
+            }
+            if (entryObj == null) throw Exception("Cikti indirilemedi (ag zaman asimi)")
             saveOutputEntryToPrefs(cmdId, entryObj)
             TaskRuntimeStore.emitOutputSaved(cmdId)
 

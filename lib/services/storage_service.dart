@@ -5,6 +5,7 @@ import '../models/app_models.dart';
 class StorageService {
   static const _profilesKey = 'cd_repo_profiles_v1';
   static const _commandsKey = 'cd_commands_v1';
+  static const _foldersKey = 'cd_folders_v1';
   static const _outputsPrefix = 'cd_outputs_v2_';
 
   Future<List<RepoProfile>> loadProfiles() async {
@@ -12,9 +13,7 @@ class StorageService {
     final raw = prefs.getString(_profilesKey);
     if (raw == null || raw.isEmpty) return [];
     final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .map((e) => RepoProfile.fromJson(e as Map<String, dynamic>))
-        .toList();
+    return list.map((e) => RepoProfile.fromJson(e as Map<String, dynamic>)).toList();
   }
 
   Future<void> saveProfiles(List<RepoProfile> profiles) async {
@@ -22,14 +21,25 @@ class StorageService {
     await prefs.setString(_profilesKey, jsonEncode(profiles.map((e) => e.toJson()).toList()));
   }
 
+  Future<List<CommandFolder>> loadFolders() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_foldersKey);
+    if (raw == null || raw.isEmpty) return [];
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list.map((e) => CommandFolder.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<void> saveFolders(List<CommandFolder> folders) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_foldersKey, jsonEncode(folders.map((e) => e.toJson()).toList()));
+  }
+
   Future<List<CommandItem>> loadCommands() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_commandsKey);
     if (raw == null || raw.isEmpty) return [];
     final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .map((e) => CommandItem.fromJson(e as Map<String, dynamic>))
-        .toList();
+    return list.map((e) => CommandItem.fromJson(e as Map<String, dynamic>)).toList();
   }
 
   Future<void> saveCommands(List<CommandItem> commands) async {
@@ -42,9 +52,7 @@ class StorageService {
     final raw = prefs.getString('$_outputsPrefix$commandId');
     if (raw == null || raw.isEmpty) return [];
     final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .map((e) => CommandOutputEntry.fromJson(e as Map<String, dynamic>))
-        .toList();
+    return list.map((e) => CommandOutputEntry.fromJson(e as Map<String, dynamic>)).toList();
   }
 
   Future<void> saveOutputs(String commandId, List<CommandOutputEntry> outputs) async {

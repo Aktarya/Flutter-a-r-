@@ -6,6 +6,7 @@ on:
     paths:
       - 'lib/**'
       - 'native_android/**'
+      - 'assets/**'
       - 'pubspec.yaml'
       - 'test/**'
       - '.github/workflows/build_apk.yml'
@@ -30,10 +31,11 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Generate Android scaffolding, inject native services and signing
+      - name: Generate Android scaffolding, custom icon, native services and signing
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
+          pip install -q pillow
           if [ ! -d "android" ]; then
             cp pubspec.yaml /tmp/pubspec.yaml.bak
             cp -r lib /tmp/lib_bak
@@ -54,7 +56,26 @@ jobs:
 
           python3 - << 'PYEOF'
           import os, base64
+          from PIL import Image
 
+          # 1) Generate custom Android launcher icons from assets/app_icon.png
+          icon_src = "assets/app_icon.png"
+          if os.path.exists(icon_src):
+              im = Image.open(icon_src).convert("RGBA")
+              mipmaps = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              for folder, sz in mipmaps.items():
+                  d = os.path.join("android/app/src/main/res", folder)
+                  os.makedirs(d, exist_ok=True)
+                  im.resize((sz, sz), Image.Resampling.LANCZOS).save(os.path.join(d, "ic_launcher.png"))
+              print("Applied custom app_icon.png to all Android mipmap densities.")
+
+          # 2) Permanent keystore signing
           ks_b64 = os.environ.get("ANDROID_KEYSTORE_B64", "").strip()
           if ks_b64:
               with open("android/app/release.jks", "wb") as f:
@@ -124,12 +145,14 @@ jobs:
                       f.write(txt)
                   print("Patched build.gradle for permanent release signing.")
 
+          # 3) Patch AndroidManifest.xml
           p = "android/app/src/main/AndroidManifest.xml"
           with open(p, "r", encoding="utf-8") as f:
               txt = f.read()
 
           perms = [
               '<uses-permission android:name="android.permission.INTERNET"/>',
+              '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>',
               '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',
               '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>',
               '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>',

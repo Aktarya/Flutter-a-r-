@@ -73,6 +73,32 @@ enum CommandMode {
   }
 }
 
+class CommandFolder {
+  final String id;
+  final String name;
+  final int colorValue;
+
+  const CommandFolder({
+    required this.id,
+    required this.name,
+    this.colorValue = 0xFF3F51B5,
+  });
+
+  Color get color => Color(colorValue);
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'colorValue': colorValue,
+      };
+
+  factory CommandFolder.fromJson(Map<String, dynamic> json) => CommandFolder(
+        id: json['id'] as String,
+        name: json['name'] as String? ?? 'Klasor',
+        colorValue: (json['colorValue'] as num?)?.toInt() ?? 0xFF3F51B5,
+      );
+}
+
 class WorkflowCapabilities {
   final Set<CommandMode> supportedModes;
   final bool acceptsFiles;
@@ -285,11 +311,11 @@ class CommandItem {
   final int cycleIntervalSeconds;
   final int colorValue;
   final String iconKey;
-  // Scheduled (Alarm) mode fields
+  final String folderId;
   final bool scheduleEnabled;
   final int scheduleHour;
   final int scheduleMinute;
-  final List<int> scheduleWeekdays; // 1=Pzt .. 7=Paz
+  final List<int> scheduleWeekdays;
   final String scheduleDefaultInput;
 
   const CommandItem({
@@ -306,6 +332,7 @@ class CommandItem {
     this.cycleIntervalSeconds = 15,
     this.colorValue = 0xFF3F51B5,
     this.iconKey = 'terminal',
+    this.folderId = '',
     this.scheduleEnabled = false,
     this.scheduleHour = 7,
     this.scheduleMinute = 0,
@@ -327,7 +354,30 @@ class CommandItem {
         cycleIntervalSeconds: cycleIntervalSeconds,
         colorValue: colorValue,
         iconKey: iconKey,
+        folderId: folderId,
         scheduleEnabled: enabled,
+        scheduleHour: scheduleHour,
+        scheduleMinute: scheduleMinute,
+        scheduleWeekdays: scheduleWeekdays,
+        scheduleDefaultInput: scheduleDefaultInput,
+      );
+
+  CommandItem copyWithFolder(String newFolderId) => CommandItem(
+        id: id,
+        title: title,
+        description: description,
+        profileId: profileId,
+        workflowFile: workflowFile,
+        mode: mode,
+        cyclicNotificationPolicy: cyclicNotificationPolicy,
+        buttonLabel: buttonLabel,
+        stopButtonLabel: stopButtonLabel,
+        inputHint: inputHint,
+        cycleIntervalSeconds: cycleIntervalSeconds,
+        colorValue: colorValue,
+        iconKey: iconKey,
+        folderId: newFolderId,
+        scheduleEnabled: scheduleEnabled,
         scheduleHour: scheduleHour,
         scheduleMinute: scheduleMinute,
         scheduleWeekdays: scheduleWeekdays,
@@ -407,6 +457,7 @@ class CommandItem {
         'cycleIntervalSeconds': cycleIntervalSeconds,
         'colorValue': colorValue,
         'iconKey': iconKey,
+        'folderId': folderId,
         'scheduleEnabled': scheduleEnabled,
         'scheduleHour': scheduleHour,
         'scheduleMinute': scheduleMinute,
@@ -430,6 +481,7 @@ class CommandItem {
         cycleIntervalSeconds: (json['cycleIntervalSeconds'] as num?)?.toInt() ?? 15,
         colorValue: (json['colorValue'] as num?)?.toInt() ?? 0xFF3F51B5,
         iconKey: json['iconKey'] as String? ?? 'terminal',
+        folderId: json['folderId'] as String? ?? '',
         scheduleEnabled: json['scheduleEnabled'] == true,
         scheduleHour: (json['scheduleHour'] as num?)?.toInt() ?? 7,
         scheduleMinute: (json['scheduleMinute'] as num?)?.toInt() ?? 0,

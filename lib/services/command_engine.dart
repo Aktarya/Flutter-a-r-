@@ -30,6 +30,7 @@ class CommandEngine extends ChangeNotifier {
   final NativeBridgeService nativeBridge = NativeBridgeService();
 
   List<RepoProfile> profiles = [];
+  List<CommandFolder> folders = [];
   List<CommandItem> commands = [];
   final Map<String, CommandRuntimeState> _runtime = {};
   final Map<String, List<CommandOutputEntry>> _outputs = {};
@@ -50,6 +51,7 @@ class CommandEngine extends ChangeNotifier {
 
   Future<void> init() async {
     profiles = await storage.loadProfiles();
+    folders = await storage.loadFolders();
     commands = await storage.loadCommands();
     for (final c in commands) {
       _outputs[c.id] = await storage.loadOutputs(c.id);
@@ -87,6 +89,13 @@ class CommandEngine extends ChangeNotifier {
     return null;
   }
 
+  CommandFolder? folderById(String id) {
+    for (final f in folders) {
+      if (f.id == id) return f;
+    }
+    return null;
+  }
+
   CommandItem? commandById(String id) {
     for (final c in commands) {
       if (c.id == id) return c;
@@ -97,6 +106,27 @@ class CommandEngine extends ChangeNotifier {
   Future<void> updateProfiles(List<RepoProfile> updated) async {
     profiles = updated;
     await storage.saveProfiles(updated);
+    notifyListeners();
+  }
+
+  Future<void> addOrUpdateFolder(CommandFolder folder) async {
+    final idx = folders.indexWhere((f) => f.id == folder.id);
+    if (idx >= 0) {
+      folders[idx] = folder;
+    } else {
+      folders.add(folder);
+    }
+    await storage.saveFolders(folders);
+    notifyListeners();
+  }
+
+  Future<void> deleteFolder(String folderId) async {
+    folders.removeWhere((f) => f.id == folderId);
+    commands = commands
+        .map((c) => c.folderId == folderId ? c.copyWithFolder('') : c)
+        .toList();
+    await storage.saveFolders(folders);
+    await storage.saveCommands(commands);
     notifyListeners();
   }
 

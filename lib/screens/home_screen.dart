@@ -24,6 +24,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   CommandMode? _filterMode;
+  String? _selectedFolderId; // null = All, '' = Uncategorized, '<id>' = specific folder
 
   @override
   void initState() {
@@ -94,6 +95,8 @@ class _HomeScreenState extends State<HomeScreen> {
       MaterialPageRoute(
         builder: (_) => CommandEditorScreen(
           profiles: widget.engine.profiles,
+          folders: widget.engine.folders,
+          initialFolderId: existing?.folderId ?? (_selectedFolderId ?? ''),
           githubService: widget.engine.github,
           existing: existing,
         ),
@@ -102,6 +105,92 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (res != null) {
       await widget.engine.upsertCommand(res);
+    }
+  }
+
+  Future<void> _openFolderDialog([CommandFolder? existing]) async {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    int colorVal = existing?.colorValue ?? CommandItem.availableColors.first;
+
+    final saved = await showDialog<CommandFolder>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(existing == null ? 'Yeni Klasor' : 'Klasoru Duzenle'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Klasor Adi',
+                  hintText: 'Orn: GPU Isleri, Gunluk Raporlar',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: CommandItem.availableColors.map((c) {
+                  final sel = colorVal == c;
+                  return GestureDetector(
+                    onTap: () => setDlg(() => colorVal = c),
+                    child: CircleAvatar(
+                      radius: 15,
+                      backgroundColor: Color(c),
+                      child: sel ? const Icon(Icons.check, color: Colors.white, size: 16) : null,
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Iptal')),
+            FilledButton(
+              onPressed: () {
+                final n = nameCtrl.text.trim();
+                if (n.isEmpty) return;
+                Navigator.pop(
+                  ctx,
+                  CommandFolder(
+                    id: existing?.id ?? 'fld_${DateTime.now().millisecondsSinceEpoch}',
+                    name: n,
+                    colorValue: colorVal,
+                  ),
+                );
+              },
+              child: const Text('Kaydet'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (saved != null) {
+      await widget.engine.addOrUpdateFolder(saved);
+    }
+  }
+
+  Future<void> _deleteFolder(CommandFolder f) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Klasoru Sil'),
+        content: Text('"${f.name}" klasoru silinsin mi? Icindeki komutlar silinmez, Klasorsuz bolumune tasinir.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Iptal')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Sil')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      if (_selectedFolderId == f.id) {
+        setState(() => _selectedFolderId = null);
+      }
+      await widget.engine.deleteFolder(f.id);
     }
   }
 
@@ -126,27 +215,16 @@ class _HomeScreenState extends State<HomeScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Iletisim Protokolu (v2)'),
+        title: const Text('Iletisim Protokolu (v3)'),
         content: const SingleChildScrollView(
           child: SelectableText(
-            'Uygulama ↔ GitHub Actions Protokol v2:\n\n'
-            '1. TETIKLEME (workflow_dispatch):\n'
-            '   inputs: user_input, mode (once/cyclic), run_tag\n\n'
-            '2. CANLI ILERLEME & ARKA PLAN:\n'
-            '   Aktif gorevler Android Foreground Service ile arka planda kesintisiz calisir.\n\n'
-            '3. ZENGIN CIKTI (command-result artifact):\n'
-            '   Artifact klasorune result.json yaninda istediginiz PNG/JPG/PDF/CSV/APK dosyalarini koyabilirsiniz.\n'
-            '   result.json ornegi:\n'
-            '   {\n'
-            '     "status": "ok | warning | error",\n'
-            '     "title": "Baslik",\n'
-            '     "summary": "Ozet",\n'
-            '     "details": {"Anahtar": "Deger"},\n'
-            '     "notify": true,\n'
-            '     "notify_message": "Bildirim metni",\n'
-            '     "download_urls": [{"label": "APK Indir", "url": "https://..."}],\n'
-            '     "timestamp": "HH:MM:SS"\n'
-            '   }',
+            'Uygulama ↔ GitHub Actions Protokol v3:\n\n'
+            '1. YETENEK ETIKETI (YAML ilk satiri):\n'
+            '   # @cd-meta {"inputs":["none","text","complex"],"interactive":true}\n\n'
+            '2. INTERNET KESINTISI KORUMASI:\n'
+            '   Baglanti koptugunda aktif is ve takvim alarmlari beklemeye alinir, internet gelince hazir cikti otomatik cekilir.\n\n'
+            '3. ZENGIN & ETKILESIMLI CIKTI (result.json):\n'
+            '   PNG/PDF/dosya ekleri + next_step butonlari + status:"pending" (kapan-uyan) desteklenir.',
             style: TextStyle(fontSize: 12.5),
           ),
         ),
@@ -157,19 +235,129 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  String _currentTitle() {
+    if (_selectedFolderId == null) return 'Komut Paneli';
+    if (_selectedFolderId == '') return 'Klasorsuz';
+    return widget.engine.folderById(_selectedFolderId!)?.name ?? 'Komut Paneli';
+  }
+
   @override
   Widget build(BuildContext context) {
-    final commands = widget.engine.commands;
+    final allCommands = widget.engine.commands;
+    final folderFiltered = _selectedFolderId == null
+        ? allCommands
+        : allCommands.where((c) => c.folderId == _selectedFolderId).toList();
     final visibleCommands = _filterMode == null
-        ? commands
-        : commands.where((c) => c.mode == _filterMode).toList();
+        ? folderFiltered
+        : folderFiltered.where((c) => c.mode == _filterMode).toList();
+
+    final uncatCount = allCommands.where((c) => c.folderId.isEmpty).length;
 
     return Scaffold(
+      drawerEdgeDragWidth: 48,
+      drawer: Drawer(
+        child: SafeArea(
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 12, 8),
+                child: Row(
+                  children: [
+                    Icon(Icons.folder_copy_outlined,
+                        color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'Komut Klasorleri',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Yeni Klasor',
+                      icon: const Icon(Icons.create_new_folder_outlined),
+                      onPressed: () => _openFolderDialog(),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.dashboard_outlined),
+                title: const Text('Tum Komutlar'),
+                trailing: Text('${allCommands.length}'),
+                selected: _selectedFolderId == null,
+                onTap: () {
+                  setState(() => _selectedFolderId = null);
+                  Navigator.pop(context);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.inbox_outlined),
+                title: const Text('Klasorsuz'),
+                trailing: Text('$uncatCount'),
+                selected: _selectedFolderId == '',
+                onTap: () {
+                  setState(() => _selectedFolderId = '');
+                  Navigator.pop(context);
+                },
+              ),
+              if (widget.engine.folders.isNotEmpty) const Divider(),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: widget.engine.folders.length,
+                  itemBuilder: (ctx, idx) {
+                    final f = widget.engine.folders[idx];
+                    final count = allCommands.where((c) => c.folderId == f.id).length;
+                    return ListTile(
+                      leading: Icon(Icons.folder, color: f.color),
+                      title: Text(f.name),
+                      selected: _selectedFolderId == f.id,
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('$count', style: Theme.of(context).textTheme.bodySmall),
+                          PopupMenuButton<String>(
+                            iconSize: 18,
+                            onSelected: (v) {
+                              if (v == 'edit') _openFolderDialog(f);
+                              if (v == 'delete') _deleteFolder(f);
+                            },
+                            itemBuilder: (_) => const [
+                              PopupMenuItem(value: 'edit', child: Text('Yeniden Adlandir')),
+                              PopupMenuItem(value: 'delete', child: Text('Klasoru Sil')),
+                            ],
+                          ),
+                        ],
+                      ),
+                      onTap: () {
+                        setState(() => _selectedFolderId = f.id);
+                        Navigator.pop(context);
+                      },
+                    );
+                  },
+                ),
+              ),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonalIcon(
+                    onPressed: () => _openFolderDialog(),
+                    icon: const Icon(Icons.add),
+                    label: const Text('Yeni Klasor Olustur'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
       appBar: AppBar(
-        title: const Text('Komut Paneli'),
+        title: Text(_currentTitle()),
         actions: [
           IconButton(
-            tooltip: 'Protokol v2 Rehberi',
+            tooltip: 'Protokol v3 Rehberi',
             icon: const Icon(Icons.help_outline),
             onPressed: _showProtocolGuide,
           ),
@@ -194,14 +382,14 @@ class _HomeScreenState extends State<HomeScreen> {
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
-                if (commands.isNotEmpty)
+                if (folderFiltered.isNotEmpty)
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     child: Row(
                       children: [
                         FilterChip(
-                          label: Text('Tumu (${commands.length})'),
+                          label: Text('Tumu (${folderFiltered.length})'),
                           selected: _filterMode == null,
                           onSelected: (_) => setState(() => _filterMode = null),
                         ),
@@ -256,15 +444,15 @@ class _HomeScreenState extends State<HomeScreen> {
               color: Theme.of(context).colorScheme.primary,
             ),
             const SizedBox(height: 16),
-            const Text(
-              'Komut Paneli v1.2',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+            Text(
+              _selectedFolderId == null ? 'Komut Paneli' : _currentTitle(),
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             Text(
               widget.engine.profiles.isEmpty
                   ? '1. Once GitHub depo ve token profilinizi ekleyin.\n2. Ardindan hazir veya yeni kodlu komut panelleri olusturun.'
-                  : 'Depo profiliniz hazir! Alttaki "Yeni Komut" tusuna basarak ilk panelinizi olusturabilirsiniz.',
+                  : 'Bu gorunumde henuz komut yok. Alttaki "Yeni Komut" tusuna basabilir veya soldan saga kaydirarak klasor degistirebilirsiniz.',
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 20),
@@ -278,7 +466,7 @@ class _HomeScreenState extends State<HomeScreen> {
               FilledButton.icon(
                 onPressed: () => _openCommandEditor(),
                 icon: const Icon(Icons.add),
-                label: const Text('Ilk Komutu Olustur'),
+                label: const Text('Yeni Komut Olustur'),
               ),
           ],
         ),
